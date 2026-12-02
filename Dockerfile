@@ -28,7 +28,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-foxy-ros2-control \
         ros-foxy-robot-state-publisher \
         ros-foxy-xacro \
+        ffmpeg \
+        guvcview \
+        ros-foxy-image-transport-plugins \
+        ros-foxy-rqt-image-view \
+        v4l-utils \
+        vlc \
     && rm -rf /var/lib/apt/lists/*
+
+# Auto-connect noVNC so the desktop opens without clicking Connect.
+RUN sed -i "s/let autoconnect = WebUtil.getConfigVar('autoconnect', false);/let autoconnect = WebUtil.getConfigVar('autoconnect', true);/" \
+    /usr/lib/novnc/app/ui.js
 
 RUN uv pip install --system --no-cache transforms3d
 
@@ -106,6 +116,9 @@ RUN sed -i \
         -e 's|vncserver :1|vncserver :$VNC_DISPLAY|g' \
         -e 's|websockify --web=/usr/lib/novnc 80 localhost:5901|websockify --web=/usr/lib/novnc $NOVNC_PORT localhost:$VNC_RFB_PORT|g' \
         /entrypoint.sh
+
+# Give the desktop user access to V4L2 camera devices.
+RUN sed -i 's/--groups adm,sudo $USER/--groups adm,sudo,video $USER/' /entrypoint.sh
 
 WORKDIR /app
 COPY . .

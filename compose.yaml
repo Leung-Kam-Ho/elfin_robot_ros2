@@ -12,6 +12,11 @@ services:
       - "6080:80"
       - "${ELFIN_JOINT_API_PORT:-5001}:${ELFIN_JOINT_API_PORT:-5001}"
     shm_size: 1gb
+    devices:
+      - /dev/video2:/dev/video0
+      - /dev/video3:/dev/video1
+    group_add:
+      - video
     environment:
       PASSWORD: ${VNC_PASSWORD:-ubuntu}
       ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
