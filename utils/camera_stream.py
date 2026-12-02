@@ -175,15 +175,10 @@ class CameraWorker:
 
     def snapshot(self, timeout: float = SNAPSHOT_TIMEOUT_SEC) -> Optional[bytes]:
         """Return the newest frame, waiting briefly for the first one."""
-        return self.snapshot_info(timeout)[0]
-
-    def snapshot_info(self, timeout: float = SNAPSHOT_TIMEOUT_SEC):
-        """Return a frame and its sequence and age from the same capture."""
         with self._condition:
             if self._frame is None:
                 self._condition.wait(timeout)
-            age = None if self._frame_time is None else time.monotonic() - self._frame_time
-            return self._frame, self._seq, age, self._running
+            return self._frame
 
     def status(self) -> dict:
         with self._condition:
@@ -342,15 +337,10 @@ def create_app(cameras: List[CameraWorker], port: int) -> Flask:
     @app.route("/snapshot/<int:index>")
     def snapshot(index: int):
         camera = _camera_at(cameras, index)
-        frame, seq, age, running = camera.snapshot_info()
+        frame = camera.snapshot()
         if frame is None:
             return Response("No frame captured yet\n", status=503, mimetype="text/plain")
-        response = Response(frame, mimetype="image/jpeg")
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["X-Frame-Sequence"] = str(seq)
-        response.headers["X-Frame-Age-Sec"] = str(age)
-        response.headers["X-Camera-Running"] = str(running).lower()
-        return response
+        return Response(frame, mimetype="image/jpeg")
 
     @app.route("/healthz")
     def healthz():

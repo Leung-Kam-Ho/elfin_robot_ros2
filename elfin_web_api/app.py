@@ -17,25 +17,19 @@ GET /api/joint-state
     ``ELFIN_JOINT_STATE_MAX_AGE`` seconds.
 GET /healthz
     Liveness plus whether fresh joint-state data is currently available.
-GET /api/trajectory-events
-    Read-only, bounded trajectory telemetry from the TCP adapter.
 """
 
-import json
 import math
 import os
 import threading
 import time
-import uuid
-from collections import deque
 from datetime import datetime, timezone
 
 import rclpy
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
-from std_msgs.msg import String
 
 
 def _env_float(name, default):
@@ -75,17 +69,7 @@ class JointStateCache(Node):
         self._lock = threading.Lock()
         self._latest = None
         self._received_monotonic = None
-        self._event_lock = threading.Lock()
-        self._event_stream_id = uuid.uuid4().hex
-        self._events = deque(maxlen=20000)
-        self._event_cursor = 0
-        self._event_faults = 0
-        self._event_source = None
-        self._event_source_seq = None
-        self._active_trajectory_goals = set()
         self.create_subscription(JointState, self.topic, self._on_joint_state, 10)
-        self._event_topic = "/elfin/trajectory_events"
-        self.create_subscription(String, self._event_topic, self._on_trajectory_event, 1000)
         self.get_logger().info("Subscribed to {}".format(self.topic))
 
     def _on_joint_state(self, message):
@@ -130,55 +114,6 @@ class JointStateCache(Node):
             if self._latest is None:
                 return None, None
             return self._latest, time.monotonic() - self._received_monotonic
-
-    def _on_trajectory_event(self, message):
-        try:
-            event = json.loads(message.data)
-            source = event["source_instance"]
-            sequence = event["sequence"]
-            if not isinstance(source, str) or not source or not isinstance(sequence, int) or sequence < 1:
-                raise ValueError("invalid trajectory event sequence")
-        except (ValueError, KeyError, TypeError):
-            with self._event_lock:
-                self._event_faults += 1
-            return
-        with self._event_lock:
-            if self._event_source is not None and (
-                source != self._event_source or sequence != self._event_source_seq + 1
-            ):
-                self._event_faults += 1
-            goal_id, kind = event.get("goal_id"), event.get("kind")
-            if not isinstance(goal_id, str) or not goal_id:
-                self._event_faults += 1
-            elif kind == "goal_started":
-                if goal_id in self._active_trajectory_goals:
-                    self._event_faults += 1
-                self._active_trajectory_goals.add(goal_id)
-            elif kind in ("goal_finished", "waypoint_acknowledged", "waypoint_unconfirmed"):
-                if goal_id not in self._active_trajectory_goals:
-                    self._event_faults += 1
-                if kind == "goal_finished":
-                    self._active_trajectory_goals.discard(goal_id)
-            else:
-                self._event_faults += 1
-            self._event_source = source
-            self._event_source_seq = sequence
-            self._event_cursor += 1
-            self._events.append({"cursor": self._event_cursor, "event": event})
-
-    def trajectory_events(self, after=None):
-        with self._event_lock:
-            oldest = self._events[0]["cursor"] if self._events else self._event_cursor + 1
-            return {
-                "stream_id": self._event_stream_id,
-                "cursor": self._event_cursor,
-                "oldest_cursor": oldest,
-                "faults": self._event_faults,
-                "active_goal_ids": sorted(self._active_trajectory_goals),
-                "publisher_count": self.count_publishers(self._event_topic),
-                "events": [] if after is None else [e for e in self._events if e["cursor"] > after],
-            }
-
 
 def _json_body(snapshot, age_sec, stale):
     return {
@@ -234,20 +169,6 @@ def create_app(cache, max_age_sec):
                 "age_sec": None if age_sec is None else round(age_sec, 3),
             }
         )
-
-    @app.get("/api/trajectory-events")
-    def trajectory_events():
-        raw = request.args.get("after")
-        try:
-            after = None if raw is None else int(raw)
-            if after is not None and after < 0:
-                raise ValueError()
-        except ValueError:
-            return jsonify({"error": "after must be a non-negative integer"}), 400
-        result = cache.trajectory_events(after)
-        if after is not None and (after < result["oldest_cursor"] - 1 or after > result["cursor"]):
-            return jsonify({"error": "trajectory event cursor is unavailable", **result}), 409
-        return jsonify(result)
 
     return app
 

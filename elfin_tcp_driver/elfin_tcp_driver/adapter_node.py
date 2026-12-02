@@ -5,11 +5,9 @@ the protocol's MoveBJ command and must only be enabled after validating the
 robot configuration and TCP mode on the physical system.
 """
 
-import json
 import math
 import threading
 import time
-import uuid
 
 import rclpy
 from control_msgs.action import FollowJointTrajectory
@@ -18,7 +16,6 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
-from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from elfin_robot_msgs.srv import SetFloat64, SetRobotiq
 
@@ -108,11 +105,6 @@ class ElfinTcpAdapter(Node):
         self._active_speed_command = False
         self._last_state_error = None
         self.joint_state_pub = self.create_publisher(JointState, "/joint_states", 10)
-        # Telemetry only: never used to make motion decisions.
-        self._motion_event_pub = self.create_publisher(String, "/elfin/trajectory_events", 1000)
-        self._motion_event_instance = uuid.uuid4().hex
-        self._motion_event_seq = 0
-        self._motion_event_lock = threading.Lock()
         self._action_server = ActionServer(
             self,
             FollowJointTrajectory,
@@ -382,39 +374,11 @@ class ElfinTcpAdapter(Node):
         if error_state != 0:
             raise ProtocolError(f"Robot reports an error (ReadRobotState={state})")
 
-    def _publish_motion_event(self, kind, goal_id, **data):
-        """Publish best-effort telemetry without changing robot control behavior."""
-        try:
-            with self._motion_event_lock:
-                self._motion_event_seq += 1
-                event = {
-                    "version": 1,
-                    "source_instance": self._motion_event_instance,
-                    "sequence": self._motion_event_seq,
-                    "time_unix_ns": time.time_ns(),
-                    "kind": kind,
-                    "goal_id": goal_id,
-                    **data,
-                }
-                message = String()
-                message.data = json.dumps(event, allow_nan=False, separators=(",", ":"))
-                self._motion_event_pub.publish(message)
-        except Exception as exc:
-            self.get_logger().error(f"Trajectory telemetry could not be published: {exc}")
-
     def execute_callback(self, goal_handle):
         result = FollowJointTrajectory.Result()
         result.error_code = FollowJointTrajectory.Result.INVALID_GOAL
         trajectory = goal_handle.request.trajectory
         motion_started = False
-        outcome = "aborted"
-        goal_id = bytes(goal_handle.goal_id.uuid).hex()
-        self._publish_motion_event(
-            "goal_started", goal_id, joint_names=list(trajectory.joint_names),
-            points=[{"positions_rad": list(point.positions),
-                     "time_from_start_sec": point.time_from_start.sec + point.time_from_start.nanosec * 1e-9}
-                    for point in trajectory.points],
-        )
         try:
             self._check_robot_ready()
             actual_deg = self.client.request(
@@ -428,14 +392,13 @@ class ElfinTcpAdapter(Node):
             start_time = time.monotonic()
             command_number = 0
 
-            for point_index, point in enumerate(trajectory.points):
+            for point in trajectory.points:
                 target_time = point.time_from_start.sec + point.time_from_start.nanosec * 1e-9
                 while True:
                     if goal_handle.is_cancel_requested:
                         if motion_started:
                             self._best_effort_stop()
                         goal_handle.canceled()
-                        outcome = "canceled"
                         result.error_code = FollowJointTrajectory.Result.INVALID_GOAL
                         result.error_string = "Trajectory cancelled"
                         return result
@@ -466,30 +429,13 @@ class ElfinTcpAdapter(Node):
                     self.robot_id,
                     *[f"{position:.6f}" for position in joints_deg]
                 )
-                sent_at_ns = time.time_ns()
-                try:
-                    self.client.request(command)
-                except (ProtocolError, OSError, ValueError):
-                    self._publish_motion_event(
-                        "waypoint_unconfirmed", goal_id, point_index=point_index,
-                        command=command_name, sent_at_unix_ns=sent_at_ns,
-                        positions_rad=[math.radians(float(f"{value:.6f}")) for value in joints_deg],
-                        joint_names=JOINT_NAMES,
-                    )
-                    raise
-                self._publish_motion_event(
-                    "waypoint_acknowledged", goal_id, point_index=point_index,
-                    command=command_name, sent_at_unix_ns=sent_at_ns,
-                    positions_rad=[math.radians(float(f"{value:.6f}")) for value in joints_deg],
-                    joint_names=JOINT_NAMES,
-                )
+                self.client.request(command)
                 motion_started = True
                 command_number += 1
 
             if not motion_started:
                 self.publish_state()
                 goal_handle.succeed()
-                outcome = "succeeded"
                 result.error_code = FollowJointTrajectory.Result.SUCCESSFUL
                 result.error_string = "Trajectory already at the requested position"
                 return result
@@ -500,7 +446,6 @@ class ElfinTcpAdapter(Node):
                     if motion_started:
                         self._best_effort_stop()
                     goal_handle.canceled()
-                    outcome = "canceled"
                     result.error_code = FollowJointTrajectory.Result.INVALID_GOAL
                     result.error_string = "Trajectory cancelled"
                     return result
@@ -513,7 +458,6 @@ class ElfinTcpAdapter(Node):
                 if state_value == 0:
                     self.publish_state()
                     goal_handle.succeed()
-                    outcome = "succeeded"
                     result.error_code = FollowJointTrajectory.Result.SUCCESSFUL
                     result.error_string = ""
                     return result
@@ -531,11 +475,6 @@ class ElfinTcpAdapter(Node):
             result.error_string = str(exc)
             return result
         finally:
-            self._publish_motion_event(
-                "goal_finished", goal_id, outcome=outcome,
-                error_code=int(result.error_code), error_string=result.error_string,
-                motion_started=motion_started,
-            )
             with self._active_goal_lock:
                 self._active_goal = False
 

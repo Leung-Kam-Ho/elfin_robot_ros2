@@ -6,7 +6,6 @@
 # virtualenv
 venv/
 .venv/
-.venv-smolvla/
 /recordings/
 
 # cache

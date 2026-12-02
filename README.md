@@ -113,7 +113,6 @@ the newest message is older than `ELFIN_JOINT_STATE_MAX_AGE` seconds (default
 | `elfin_tcp_driver` | Docker | Talks to the controller over TCP; publishes `/joint_states`; exposes the MoveIt trajectory action, arm speed, and gripper services |
 | `elfin_web_api` | Docker | Flask bridge from `/joint_states` to HTTP (default port `5001`) |
 | `elfin_dev_tools` | Host | `uv`-managed CLI; no ROS or rclpy required |
-| `utils/smolvla_elfin.py` | Host | Read-only observation recording and experimental SmolVLA dry run ([guide](docs/smolvla.md)) |
 | RViz / MoveIt / TUI | Docker | Visualization and interactive control through the VNC desktop |
 
 The host CLI only needs `httpx` and talks to the API:
