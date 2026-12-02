@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Capture V4L2 cameras and serve them as MJPEG streams over HTTP.
 
-The script reads ``/dev/video0`` and ``/dev/video1`` through small ``ffmpeg``
-subprocesses and exposes the resulting MJPEG streams with Flask:
+The script reads ``/dev/video0`` and ``/dev/video1`` with OpenCV and exposes
+the resulting MJPEG streams with Flask:
 
     http://localhost:6081/           both cameras side by side
     http://localhost:6081/stream/0   camera 0 only
@@ -12,9 +12,10 @@ subprocesses and exposes the resulting MJPEG streams with Flask:
 
 Usage:
     uv run python utils/camera_stream.py
-    python utils/camera_stream.py --devices /dev/video0 /dev/video1 --port 6081
+    python utils/camera_stream.py --devices /dev/video0 /dev/video2 --port 6081
+    python utils/camera_stream.py --devices 0 2
 
-Requires ``ffmpeg`` and Flask (already a project dependency).
+Requires Flask and ``opencv-python-headless`` (both project dependencies).
 """
 
 from __future__ import annotations
@@ -22,16 +23,26 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-import shutil
 import signal
-import subprocess
 import sys
 import threading
 import time
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Union
+
+# Keep OpenCV's native videoio warnings from flooding the console when a camera
+# is missing or the user lacks permission. Our own status logging covers it.
+os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
 
 try:
-    from flask import Flask, Response, jsonify, render_template_string
+    import cv2
+except ImportError:  # pragma: no cover - only hit when OpenCV is not installed
+    raise SystemExit(
+        "OpenCV is required to capture the cameras. "
+        "Install it with 'uv add opencv-python-headless'."
+    )
+
+try:
+    from flask import Flask, Response, abort, jsonify, render_template_string
 except ImportError:  # pragma: no cover - only hit when Flask is not installed
     raise SystemExit(
         "Flask is required to serve the camera streams. "
@@ -40,11 +51,9 @@ except ImportError:  # pragma: no cover - only hit when Flask is not installed
 
 LOGGER = logging.getLogger("camera-stream")
 
-JPEG_SOI = b"\xff\xd8"
-JPEG_EOI = b"\xff\xd9"
-# Drop malformed data instead of buffering forever when no valid frame appears.
-MAX_BUFFER_BYTES = 8 * 1024 * 1024
 RESTART_DELAY_SEC = 2.0
+READ_RETRY_DELAY_SEC = 0.05
+MAX_READ_FAILURES = 10
 SNAPSHOT_TIMEOUT_SEC = 1.0
 
 INDEX_TEMPLATE = """<!doctype html>
@@ -108,7 +117,7 @@ INDEX_TEMPLATE = """<!doctype html>
 
 
 class CameraWorker:
-    """Continuously capture one V4L2 device and keep its latest JPEG frame."""
+    """Continuously capture one camera and keep its latest JPEG frame."""
 
     def __init__(
         self,
@@ -117,8 +126,7 @@ class CameraWorker:
         width: int = 640,
         height: int = 480,
         fps: int = 15,
-        quality: int = 5,
-        ffmpeg: str = "ffmpeg",
+        quality: int = 80,
     ) -> None:
         self.index = index
         self.device = device
@@ -127,7 +135,6 @@ class CameraWorker:
         self.height = height
         self.fps = fps
         self.quality = quality
-        self.ffmpeg = ffmpeg
 
         self._condition = threading.Condition()
         self._frame: Optional[bytes] = None
@@ -137,7 +144,7 @@ class CameraWorker:
         self._thread = threading.Thread(
             target=self._run, name="camera-{}".format(index), daemon=True
         )
-        self._proc: Optional[subprocess.Popen] = None
+        self._running = False
         self._last_error: Optional[str] = None
         self._last_logged_error: Optional[str] = None
 
@@ -152,21 +159,8 @@ class CameraWorker:
         with self._condition:
             self._condition.notify_all()
 
-        proc = self._proc
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
-
         if self._thread.is_alive():
             self._thread.join(timeout=3.0)
-
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.kill()
-            except OSError:
-                pass
 
     # -- frames ------------------------------------------------------------
 
@@ -187,7 +181,6 @@ class CameraWorker:
             return self._frame
 
     def status(self) -> dict:
-        proc = self._proc
         with self._condition:
             frame_age = (
                 round(time.monotonic() - self._frame_time, 3)
@@ -197,7 +190,7 @@ class CameraWorker:
             return {
                 "index": self.index,
                 "device": self.device,
-                "running": proc is not None and proc.poll() is None,
+                "running": self._running,
                 "frames": self._seq,
                 "last_frame_age_sec": frame_age,
                 "last_error": self._last_error,
@@ -205,36 +198,18 @@ class CameraWorker:
 
     # -- capture loop ------------------------------------------------------
 
-    def _command(self) -> List[str]:
-        return [
-            self.ffmpeg,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-            "-fflags",
-            "nobuffer",
-            "-f",
-            "v4l2",
-            "-framerate",
-            str(self.fps),
-            "-video_size",
-            "{}x{}".format(self.width, self.height),
-            "-i",
-            self.device,
-            "-an",
-            "-f",
-            "mjpeg",
-            "-q:v",
-            str(self.quality),
-            "pipe:1",
-        ]
+    def _source(self) -> Union[int, str]:
+        # Accept both device paths and numeric camera indexes.
+        return int(self.device) if self.device.isdigit() else self.device
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            if not os.path.exists(self.device):
+            capture = cv2.VideoCapture(self._source())
+            if not capture.isOpened():
+                capture.release()
                 self._log_error(
-                    "{} does not exist; retrying in {:.0f}s".format(
+                    "Could not open {} (check the device path and that the "
+                    "user is in the 'video' group); retrying in {:.0f}s".format(
                         self.device, RESTART_DELAY_SEC
                     ),
                     rate_limited=True,
@@ -242,109 +217,82 @@ class CameraWorker:
                 self._stop.wait(RESTART_DELAY_SEC)
                 continue
 
-            try:
-                proc = subprocess.Popen(
-                    self._command(),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    bufsize=0,
-                    start_new_session=True,
-                )
-            except OSError as exc:
-                self._log_error(
-                    "Could not start ffmpeg for {}: {}".format(self.device, exc),
-                    rate_limited=True,
-                )
-                self._stop.wait(RESTART_DELAY_SEC)
-                continue
-
-            self._proc = proc
-            self._last_error = None
-            self._last_logged_error = None
-            LOGGER.info("Camera %d: ffmpeg started (pid %d)", self.index, proc.pid)
-            stderr_thread = threading.Thread(
-                target=self._drain_stderr,
-                args=(proc.stderr,),
-                name="camera-{}-stderr".format(self.index),
-                daemon=True,
-            )
-            stderr_thread.start()
+            self._configure(capture)
+            self._running = True
+            LOGGER.info("Camera %d: opened %s", self.index, self.device)
 
             try:
-                if proc.stdout is not None:
-                    self._read_frames(proc.stdout)
+                failures = 0
+                while not self._stop.is_set():
+                    ok, frame = capture.read()
+                    if not ok or frame is None:
+                        failures += 1
+                        if failures >= MAX_READ_FAILURES:
+                            self._log_error(
+                                "Camera {} stopped delivering frames; reopening in "
+                                "{:.0f}s".format(self.device, RESTART_DELAY_SEC),
+                                rate_limited=True,
+                            )
+                            break
+                        self._stop.wait(READ_RETRY_DELAY_SEC)
+                        continue
+
+                    failures = 0
+                    ok, encoded = cv2.imencode(
+                        ".jpg",
+                        frame,
+                        [int(cv2.IMWRITE_JPEG_QUALITY), self.quality],
+                    )
+                    if not ok:
+                        self._log_error(
+                            "Camera {}: JPEG encoding failed".format(self.device),
+                            rate_limited=True,
+                        )
+                        continue
+                    self._publish(encoded.tobytes())
             finally:
-                returncode = proc.wait()
-                self._proc = None
-                stderr_thread.join(timeout=1.0)
+                self._running = False
+                capture.release()
 
             if self._stop.is_set():
                 break
-
-            detail = " ({})".format(self._last_error) if self._last_error else ""
-            self._log_error(
-                "ffmpeg for {} exited with code {}{}; retrying in {:.0f}s".format(
-                    self.device, returncode, detail, RESTART_DELAY_SEC
-                ),
-                rate_limited=True,
-            )
             self._stop.wait(RESTART_DELAY_SEC)
 
-        self._proc = None
+    def _configure(self, capture: cv2.VideoCapture) -> None:
+        for prop, value, name in (
+            (cv2.CAP_PROP_FRAME_WIDTH, self.width, "width"),
+            (cv2.CAP_PROP_FRAME_HEIGHT, self.height, "height"),
+            (cv2.CAP_PROP_FPS, self.fps, "fps"),
+            (cv2.CAP_PROP_BUFFERSIZE, 1, "buffer size"),
+        ):
+            if not capture.set(prop, value):
+                LOGGER.debug(
+                    "Camera %d: could not set %s to %s", self.index, name, value
+                )
 
-    def _read_frames(self, stream) -> None:
-        buffer = bytearray()
-        while not self._stop.is_set():
-            chunk = stream.read(4096)
-            if not chunk:
-                break
-
-            buffer.extend(chunk)
-            while True:
-                start = buffer.find(JPEG_SOI)
-                if start < 0:
-                    # Keep the final byte: it may be the first half of a marker.
-                    if len(buffer) > 1:
-                        del buffer[:-1]
-                    break
-
-                end = buffer.find(JPEG_EOI, start + 2)
-                if end < 0:
-                    if start:
-                        del buffer[:start]
-                    if len(buffer) > MAX_BUFFER_BYTES:
-                        LOGGER.warning(
-                            "Camera %d: dropping oversized JPEG buffer", self.index
-                        )
-                        buffer.clear()
-                    break
-
-                frame = bytes(buffer[start : end + 2])
-                del buffer[: end + 2]
-                self._publish(frame)
+        actual_width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        actual_height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        actual_fps = capture.get(cv2.CAP_PROP_FPS) or 0
+        LOGGER.info(
+            "Camera %d: %dx%d @ %.1f fps",
+            self.index,
+            actual_width,
+            actual_height,
+            actual_fps,
+        )
 
     def _publish(self, frame: bytes) -> None:
         with self._condition:
             self._frame = frame
             self._seq += 1
             self._frame_time = time.monotonic()
+            self._last_error = None
+            self._last_logged_error = None
             self._condition.notify_all()
-
-    def _drain_stderr(self, pipe) -> None:
-        if pipe is None:
-            return
-        try:
-            for raw_line in iter(pipe.readline, b""):
-                line = raw_line.decode("utf-8", "replace").strip()
-                if line:
-                    self._last_error = line
-                    LOGGER.debug("Camera %d ffmpeg: %s", self.index, line)
-        finally:
-            pipe.close()
 
     def _log_error(self, message: str, rate_limited: bool = False) -> None:
         # Log the first occurrence and then only when the message changes, so a
-        # missing or busy camera does not flood the console every two seconds.
+        # missing camera does not flood the console every two seconds.
         if rate_limited and message == self._last_logged_error:
             return
         self._last_logged_error = message
@@ -408,8 +356,6 @@ def create_app(cameras: List[CameraWorker], port: int) -> Flask:
 
 def _camera_at(cameras: List[CameraWorker], index: int) -> CameraWorker:
     if index < 0 or index >= len(cameras):
-        from flask import abort
-
         abort(404)
     return cameras[index]
 
@@ -433,8 +379,8 @@ def _port(value: str) -> int:
 
 def _quality(value: str) -> int:
     parsed = _positive_int(value)
-    if parsed < 2 or parsed > 31:
-        raise argparse.ArgumentTypeError("must be between 2 and 31")
+    if parsed > 100:
+        raise argparse.ArgumentTypeError("must be between 1 and 100")
     return parsed
 
 
@@ -442,8 +388,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="camera_stream.py",
         description=(
-            "Capture V4L2 cameras and serve them as MJPEG streams over HTTP "
-            "(default: http://localhost:6081/)."
+            "Capture cameras with OpenCV and serve them as MJPEG streams over "
+            "HTTP (default: http://localhost:6081/)."
         ),
     )
     parser.add_argument(
@@ -451,7 +397,10 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs="+",
         default=["/dev/video0", "/dev/video1"],
         metavar="DEVICE",
-        help="V4L2 devices to capture (default: /dev/video0 /dev/video1)",
+        help=(
+            "camera device paths or indexes to capture "
+            "(default: /dev/video0 /dev/video1)"
+        ),
     )
     parser.add_argument(
         "--host",
@@ -485,13 +434,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--quality",
         type=_quality,
-        default=5,
-        help="MJPEG quality, lower is better (default: %(default)s)",
-    )
-    parser.add_argument(
-        "--ffmpeg",
-        default="ffmpeg",
-        help="ffmpeg executable (default: %(default)s)",
+        default=80,
+        help="JPEG quality, 1-100 (default: %(default)s)",
     )
     return parser
 
@@ -504,10 +448,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         format="%(asctime)s %(levelname)s %(message)s",
     )
 
-    if shutil.which(args.ffmpeg) is None:
-        LOGGER.error("ffmpeg executable not found: %s", args.ffmpeg)
-        return 1
-
     cameras = [
         CameraWorker(
             index=index,
@@ -516,7 +456,6 @@ def main(argv: Optional[List[str]] = None) -> int:
             height=args.height,
             fps=args.fps,
             quality=args.quality,
-            ffmpeg=args.ffmpeg,
         )
         for index, device in enumerate(args.devices)
     ]
