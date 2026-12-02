@@ -22,13 +22,39 @@ opening them fails, give your user access to the devices (for example join the
 `video` group and log in again). Restart the camera server after updating this
 repository: its snapshot responses must include frame freshness headers.
 
-## Record observations
+## Record a MoveIt demonstration
+
+The adapter now publishes read-only telemetry for accepted trajectory goals,
+TCP waypoint acknowledgements, unconfirmed commands, and final outcomes. The
+joint API buffers it so the host recorder can save it alongside observations.
+Updating these container-side components requires a rebuild and restart. **Wait
+until the robot is idle**, then run:
+
+```sh
+docker compose build
+docker compose up -d --force-recreate
+uv run elfin health
+```
+
+The restart interrupts the ROS/MoveIt session. Do not restart during motion; use
+your normal site safety procedure. This change does not enable motion or change
+the existing motion/gripper gates. Before attempting a demonstration, verify
+the controller, speed, work area and emergency stop through your normal process.
+Restart the camera server separately if it was running before these changes.
+
+Start the recorder **before** executing a trajectory in MoveIt:
 
 ```sh
 uv run python utils/smolvla_elfin.py record \
   --task "Move the arm to the marked position" \
-  --output recordings/episode_001 --duration 30 --fps 5
+  --output recordings/episode_003 --duration 60 --fps 5 --capture-actions
 ```
+
+Wait for `Trajectory telemetry connected`, then plan and execute the motion in
+MoveIt. After execution has finished in the GUI, wait a moment for the outcome
+to arrive, then press Ctrl+C. A recording stopped while a goal is active may
+not include its outcome. The recorder refuses to start if a goal is already
+active or the updated telemetry publisher is unavailable.
 
 Choose a **new** directory for each episode; an existing directory is never
 overwritten. Files include `metadata.json`, `frames.jsonl`, and a JPEG per
@@ -42,16 +68,43 @@ sequence and age, and acquisition duration. The recorder stops on unavailable,
 invalid, or stale data (`--max-age`, default 0.5 seconds). Already recorded
 samples remain on error or Ctrl+C; review them before use.
 
-These are **observations only**, not a LeRobotDataset or a trainable
-demonstration dataset. There are no action labels or measured gripper state.
-They cannot be used directly for SmolVLA fine-tuning. Before training, define
-and record demonstration actions and gripper observations, align them with the
-observations, choose the action representation and units, and convert the result
-to LeRobotDataset. Do not silently substitute joint feedback for commanded
+These are raw observations and, optionally, command events—not a LeRobotDataset
+or a trainable demonstration dataset. There are no aligned per-frame action
+labels or measured gripper state. They cannot be used directly for SmolVLA
+fine-tuning. Before training, choose the action representation and units, align
+command events with observations, collect gripper information if needed, and
+convert the result to LeRobotDataset. Do not silently substitute joint feedback for commanded
 actions. The HTTP snapshots are sampled sequentially, not hardware-synchronized;
 the recorded ages and acquisition duration are only approximate freshness
 information. Repeated frames, irregular sampling, camera latency, and source
 clock differences must be assessed before using recordings for training.
+
+When `--capture-actions` is present, `trajectory_events.jsonl` additionally
+contains raw, ordered events from the TCP adapter:
+
+- `goal_started`: accepted goal ID, original trajectory joint order, planned
+  positions in radians and `time_from_start` values. Acceptance does not mean
+  the controller was ready, that any waypoint was sent, or that motion succeeded.
+- `waypoint_acknowledged`: an actual `MoveJ` or `MoveBJ` sent to the controller,
+  with joint names, commanded positions in radians and send time (`sent_at_unix_ns`).
+  The event timestamp (`time_unix_ns`) is after the TCP reply. An acknowledgement
+  is not proof that the arm physically reached the target.
+- `waypoint_unconfirmed`: the request failed; the controller may or may not have
+  received it. `goal_finished` records success, cancellation or failure, plus
+  the action result. Initial no-op waypoints skipped by the adapter are not sent.
+
+The API uses a bounded in-memory event buffer and sequence checks; recording
+stops on detected gaps, publisher loss, or API restart. These checks cannot
+guarantee delivery in every ROS/network failure. Compare event times with the
+observation timestamps, inspect `trajectory_recording_error`,
+`trajectory_active_goals_at_stop`, the event count, and goal outcomes before
+using an episode. Event times use the adapter's wall clock; synchronize clocks
+if the recorder and container run on different machines. An empty event file or
+an incomplete/failed goal is not a valid command demonstration. ROS topics
+and this API are not authenticated; only use them on a trusted network.
+
+Omitting `--capture-actions` records observations only. Earlier recordings do
+not contain commands and cannot be retroactively populated from this event log.
 
 ## Experimental model dry run
 

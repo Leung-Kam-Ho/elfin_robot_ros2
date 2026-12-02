@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -88,7 +89,7 @@ def test_record_does_not_overwrite_or_fabricate_labels(tmp_path, monkeypatch):
     monkeypatch.setattr(smolvla.httpx, "Client", lambda **kwargs: original_client(transport=mock_transport()))
     args = SimpleNamespace(output=str(tmp_path / "episode"), task="test", fps=100,
                            max_age=0.5, joint_url="http://joint", camera_url="http://camera",
-                           timeout=1, duration=0.02)
+                           timeout=1, duration=0.02, capture_actions=False)
     smolvla.record(args)
     metadata = json.loads((tmp_path / "episode" / "metadata.json").read_text())
     frame = json.loads((tmp_path / "episode" / "frames.jsonl").read_text().splitlines()[0])
@@ -99,3 +100,73 @@ def test_record_does_not_overwrite_or_fabricate_labels(tmp_path, monkeypatch):
     assert (tmp_path / "episode" / frame["cameras"][0]["path"]).exists()
     with pytest.raises(FileExistsError):
         smolvla.record(args)
+
+
+def test_trajectory_recorder_stores_ordered_events():
+    responses = [
+        {"stream_id": "s", "cursor": 4, "faults": 0, "publisher_count": 1,
+         "active_goal_ids": [], "events": []},
+        {"stream_id": "s", "cursor": 6, "faults": 0, "publisher_count": 1,
+         "active_goal_ids": [], "events": [
+             {"cursor": 5, "event": {"kind": "goal_started", "goal_id": "a"}},
+             {"cursor": 6, "event": {"kind": "goal_finished", "goal_id": "a", "outcome": "succeeded"}},
+         ]},
+    ]
+    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=responses.pop(0)))) as client:
+        output = io.StringIO()
+        recorder = smolvla.TrajectoryRecorder(client, "http://joint", output)
+        recorder.poll()
+        recorder.poll()
+    assert recorder.count == 2
+    assert [json.loads(line)["event"]["kind"] for line in output.getvalue().splitlines()] == ["goal_started", "goal_finished"]
+
+
+@pytest.mark.parametrize("changed", [
+    {"stream_id": "new"}, {"faults": 1}, {"publisher_count": 0},
+    {"cursor": 2, "events": []},
+])
+def test_trajectory_recorder_rejects_missing_events(changed):
+    base = {"stream_id": "s", "cursor": 0, "faults": 0, "publisher_count": 1,
+            "active_goal_ids": [], "events": []}
+    responses = [base, {**base, **changed}]
+    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=responses.pop(0)))) as client:
+        recorder = smolvla.TrajectoryRecorder(client, "http://joint", io.StringIO())
+        recorder.poll()
+        with pytest.raises(smolvla.ObservationError):
+            recorder.poll()
+
+
+def test_trajectory_recorder_refuses_active_motion():
+    body = {"stream_id": "s", "cursor": 1, "faults": 0, "publisher_count": 1,
+            "active_goal_ids": ["goal"], "events": []}
+    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=body))) as client:
+        with pytest.raises(smolvla.ObservationError, match="idle"):
+            smolvla.TrajectoryRecorder(client, "http://joint", io.StringIO()).poll()
+
+
+def test_record_with_trajectory_events(tmp_path, monkeypatch):
+    original_client = httpx.Client
+    fallback = mock_transport()
+    calls = []
+
+    def handle(request):
+        if request.url.path != "/api/trajectory-events":
+            return fallback.handle_request(request)
+        calls.append(request)
+        body = {"stream_id": "s", "cursor": 0, "faults": 0, "publisher_count": 1,
+                "active_goal_ids": [], "events": []}
+        if len(calls) > 1:
+            body["cursor"] = 1
+            if request.url.params.get("after") == "0":
+                body["events"] = [{"cursor": 1, "event": {"kind": "goal_started", "goal_id": "g"}}]
+        return httpx.Response(200, json=body)
+
+    monkeypatch.setattr(smolvla.httpx, "Client", lambda **kwargs: original_client(transport=httpx.MockTransport(handle)))
+    args = SimpleNamespace(output=str(tmp_path / "episode"), task="test", fps=100,
+                           max_age=0.5, joint_url="http://joint", camera_url="http://camera",
+                           timeout=1, duration=0.02, capture_actions=True)
+    smolvla.record(args)
+    metadata = json.loads((tmp_path / "episode" / "metadata.json").read_text())
+    assert metadata["trajectory_event_count"] == 1
+    assert metadata["trajectory_recording_error"] is None
+    assert json.loads((tmp_path / "episode" / "trajectory_events.jsonl").read_text())["event"]["goal_id"] == "g"

@@ -88,6 +88,53 @@ def collect_observation(client, joint_url, camera_url, max_age):
     }
 
 
+class TrajectoryRecorder:
+    """Copy the API's ordered trajectory telemetry without sending commands."""
+
+    def __init__(self, client, joint_url, output):
+        self.client = client
+        self.url = joint_url.rstrip("/") + "/api/trajectory-events"
+        self.output = output
+        self.cursor = None
+        self.stream_id = None
+        self.faults = None
+        self.active_goals = []
+        self.count = 0
+
+    def poll(self):
+        try:
+            response = self.client.get(self.url, params={} if self.cursor is None else {"after": self.cursor})
+            response.raise_for_status()
+            body = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise ObservationError("trajectory telemetry unavailable: {}".format(exc)) from exc
+        if not isinstance(body, dict) or body.get("publisher_count") != 1:
+            raise ObservationError("expected one trajectory telemetry publisher; rebuild/restart the Docker stack")
+        if not isinstance(body.get("stream_id"), str) or not isinstance(body.get("cursor"), int) or not isinstance(body.get("faults"), int):
+            raise ObservationError("invalid trajectory telemetry response")
+        if not isinstance(body.get("active_goal_ids"), list) or not isinstance(body.get("events"), list):
+            raise ObservationError("invalid trajectory telemetry response")
+        if self.cursor is None:
+            if body["active_goal_ids"]:
+                raise ObservationError("start recording while the arm is idle, before executing a MoveIt goal")
+            self.stream_id, self.faults, self.cursor = body["stream_id"], body["faults"], body["cursor"]
+        else:
+            if body["stream_id"] != self.stream_id or body["faults"] != self.faults:
+                raise ObservationError("trajectory telemetry restarted or lost events")
+            cursor = self.cursor
+            for entry in body["events"]:
+                if not isinstance(entry, dict) or entry.get("cursor") != cursor + 1 or not isinstance(entry.get("event"), dict):
+                    raise ObservationError("trajectory telemetry has a missing or invalid event")
+                self.output.write(json.dumps(entry, allow_nan=False) + "\n")
+                self.output.flush()
+                cursor += 1
+                self.count += 1
+            if cursor != body["cursor"]:
+                raise ObservationError("trajectory telemetry cursor mismatch")
+            self.cursor = cursor
+        self.active_goals = body["active_goal_ids"]
+
+
 def record(args):
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=False)
@@ -106,35 +153,74 @@ def record(args):
         "max_age_sec": args.max_age,
         "action_labels": None,
         "gripper_state": None,
+        "trajectory_events": "trajectory_events.jsonl" if args.capture_actions else None,
     }
     (output / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
     start = time.monotonic()
     count = 0
     print("Recording to {} (Ctrl+C to stop)".format(output), flush=True)
-    with httpx.Client(timeout=args.timeout, trust_env=False) as client, (output / "frames.jsonl").open("x") as manifest:
-        while time.monotonic() - start < args.duration:
-            tick = time.monotonic()
-            observation = collect_observation(client, args.joint_url, args.camera_url, args.max_age)
-            frame = {
-                "index": count,
-                "elapsed_sec": tick - start,
-                "time_utc": observation["time_utc"],
-                "acquisition_duration_sec": observation["acquisition_duration_sec"],
-                "joint_state": observation["joint_state"],
-                "positions_rad": observation["positions"],
-                "cameras": [],
-            }
-            for index, camera in enumerate(observation["cameras"]):
-                path = Path("camera{}".format(index + 1)) / "{:06d}.jpg".format(count)
-                (output / path).write_bytes(camera["jpeg"])
-                frame["cameras"].append({"path": str(path), "sequence": camera["sequence"], "age_sec": camera["age_sec"]})
-            manifest.write(json.dumps(frame, allow_nan=False) + "\n")
-            manifest.flush()
-            count += 1
-            delay = 1.0 / args.fps - (time.monotonic() - tick)
-            if delay > 0:
-                time.sleep(delay)
-    print("Recorded {} observations; no actions or gripper state were recorded.".format(count))
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        client = stack.enter_context(httpx.Client(timeout=args.timeout, trust_env=False))
+        manifest = stack.enter_context((output / "frames.jsonl").open("x"))
+        events = None
+        if args.capture_actions:
+            event_file = stack.enter_context((output / "trajectory_events.jsonl").open("x"))
+            events = TrajectoryRecorder(client, args.joint_url, event_file)
+        recording_error = None
+        try:
+            if events:
+                events.poll()
+                print("Trajectory telemetry connected; start MoveIt execution now.", flush=True)
+            start = time.monotonic()
+            while time.monotonic() - start < args.duration:
+                tick = time.monotonic()
+                if events:
+                    events.poll()
+                observation = collect_observation(client, args.joint_url, args.camera_url, args.max_age)
+                frame = {
+                    "index": count,
+                    "elapsed_sec": tick - start,
+                    "time_utc": observation["time_utc"],
+                    "acquisition_duration_sec": observation["acquisition_duration_sec"],
+                    "joint_state": observation["joint_state"],
+                    "positions_rad": observation["positions"],
+                    "cameras": [],
+                }
+                for index, camera in enumerate(observation["cameras"]):
+                    path = Path("camera{}".format(index + 1)) / "{:06d}.jpg".format(count)
+                    (output / path).write_bytes(camera["jpeg"])
+                    frame["cameras"].append({"path": str(path), "sequence": camera["sequence"], "age_sec": camera["age_sec"]})
+                manifest.write(json.dumps(frame, allow_nan=False) + "\n")
+                manifest.flush()
+                count += 1
+                delay = 1.0 / args.fps - (time.monotonic() - tick)
+                if delay > 0:
+                    time.sleep(delay)
+        except Exception as exc:
+            recording_error = str(exc)
+            raise
+        finally:
+            if events:
+                try:
+                    events.poll()
+                except ObservationError as exc:
+                    print("Final trajectory event collection failed: {}".format(exc), file=sys.stderr)
+                    if recording_error is None:
+                        recording_error = str(exc)
+                metadata["trajectory_recording_error"] = recording_error
+                metadata["trajectory_event_count"] = events.count
+                metadata["trajectory_active_goals_at_stop"] = events.active_goals
+                (output / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
+                print("Saved {} trajectory events.".format(events.count), file=sys.stderr)
+                if not events.count:
+                    print("Warning: no trajectory events recorded.", file=sys.stderr)
+                if events.active_goals:
+                    print("Warning: trajectory still active at recording stop; outcome may be missing.", file=sys.stderr)
+                if recording_error and sys.exc_info()[0] is None:
+                    raise ObservationError(recording_error)
+    print("Recorded {} observations; raw trajectory events: {}. No gripper state or per-frame action labels.".format(count, events.count if events else 0))
 
 
 def dry_run(args):
@@ -204,6 +290,7 @@ def main(argv=None):
             sub.add_argument("--output", required=True, help="new episode directory (must not exist)")
             sub.add_argument("--duration", type=positive, default=30.0)
             sub.add_argument("--fps", type=positive, default=5.0)
+            sub.add_argument("--capture-actions", action="store_true", help="record adapter trajectory telemetry; requires updated Docker stack")
         else:
             sub.add_argument("--policy", default="lerobot/smolvla_base")
             sub.add_argument("--device", default="cpu", help="PyTorch device, e.g. cpu or cuda")
