@@ -6,6 +6,8 @@
 # virtualenv
 venv/
 .venv/
+.venv-smolvla/
+/recordings/
 
 # cache
 __pycache__/
