@@ -84,5 +84,4 @@ gripper or surrounding workspace.
 - Camera streaming is a separate host process and must be started manually.
 - The Docker Compose file currently maps host camera devices for the desktop;
   the host stream script still needs the real capture-node paths.
-- User-recorded folders `recordings/episode_001` through `episode_003` were
-  preserved. Generated VLA datasets and preview files were removed.
+
