@@ -12,6 +12,9 @@ is Ubuntu 20.04 + ROS 2 Foxy, provided as a browser-accessible Docker desktop.
 This README focuses on the Elfin5 TCP workflow: start the stack, read joint state
 over HTTP, and use the host-side `elfin` CLI.
 
+For a quick handoff to the current camera, Docker MoveIt, and TUI setup, see
+[docs/current_setup.md](docs/current_setup.md).
+
 ---
 
 ## Quick start
