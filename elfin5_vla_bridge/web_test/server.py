@@ -7,10 +7,12 @@ localhost, motion is disabled by default, and connecting is read-only.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import ipaddress
 import os
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 
 from elfin5_vla_bridge.robot.elfin5_robot import Elfin5Robot
 from elfin5_vla_bridge.robot.safety import JOINT_LIMITS_DEG, JOINT_NAMES, SafetyError
+from elfin5_vla_bridge.web_test.web_recording import LeRobotWebRecorder
 
 
 def _env_int(name: str, default: int) -> int:
@@ -31,11 +34,24 @@ def _env_int(name: str, default: int) -> int:
     return value
 
 
-def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
+def create_app(
+    robot: Elfin5Robot | None = None,
+    recording_factory: Any = LeRobotWebRecorder,
+) -> FastAPI:
     driver = robot or Elfin5Robot.from_env()
+
+    def lerobot_available() -> bool:
+        return importlib.util.find_spec("lerobot") is not None
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         yield
+        recorder = _app.state.web_recorder
+        if recorder is not None:
+            try:
+                await run_in_threadpool(recorder.finish)
+            except Exception:
+                pass
         await run_in_threadpool(driver.disconnect)
 
     app = FastAPI(
@@ -48,6 +64,10 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
     app.state.websocket_active = False
     app.state.gripper_control_enabled = False
     app.state.gripper_command_active = False
+    app.state.recording_factory = recording_factory
+    app.state.web_recorder = None
+    app.state.web_recording_error = None
+    app.state.last_recording_path = None
     app.state.last_telemetry_at = 0.0
 
     @app.get("/")
@@ -59,6 +79,7 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
 
     @app.get("/api/status")
     async def status() -> dict[str, Any]:
+        recorder = app.state.web_recorder
         return {
             "connected": driver.connected,
             "streaming": driver.streaming,
@@ -76,6 +97,26 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
             "action_semantics": "absolute target [j1..j6 degrees, gripper millimetres 0..140]",
             "cameras": driver.get_camera_status(),
             "gripper": driver.get_gripper_status(),
+            "web_recording": {
+                "active": bool(recorder is not None and recorder.recording),
+                "dataset_open": recorder is not None,
+                "episode_frames": recorder.episode_frames if recorder is not None else 0,
+                "episodes_saved": recorder.episodes_saved if recorder is not None else 0,
+                "root": str(recorder.root) if recorder is not None else app.state.last_recording_path,
+                "error": app.state.web_recording_error,
+                "available": lerobot_available(),
+                "connected": driver.connected,
+                "streaming": driver.streaming,
+                "gripper_control_enabled": app.state.gripper_control_enabled,
+                "websocket_active": app.state.websocket_active,
+                "ready": bool(
+                    driver.connected
+                    and not driver.streaming
+                    and app.state.gripper_control_enabled
+                    and app.state.websocket_active
+                    and lerobot_available()
+                ),
+            },
         }
 
     @app.get("/api/cartesian-state")
@@ -174,6 +215,9 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
     async def disable_gripper() -> dict[str, Any]:
         if app.state.gripper_command_active:
             raise HTTPException(status_code=409, detail="Wait for the current gripper move to finish")
+        recorder = app.state.web_recorder
+        if recorder is not None and recorder.recording:
+            raise HTTPException(status_code=409, detail="Stop the active recording episode first")
         app.state.gripper_control_enabled = False
         return {"gripper_control_enabled": False}
 
@@ -206,6 +250,105 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         finally:
             app.state.gripper_command_active = False
+
+    @app.post("/api/record/start")
+    async def start_web_recording(payload: dict[str, Any]) -> dict[str, Any]:
+        if not driver.connected:
+            raise HTTPException(status_code=409, detail="Connect to the robot first")
+        if driver.streaming:
+            raise HTTPException(status_code=409, detail="Stop the bridge arm stream before recording")
+        if not app.state.gripper_control_enabled:
+            raise HTTPException(
+                status_code=409,
+                detail="Enable gripper-only control before starting web recording",
+            )
+        if not app.state.websocket_active:
+            raise HTTPException(status_code=409, detail="Keep the web control page connected while recording")
+        task = str(payload.get("task", "")).strip()
+        if not task:
+            raise HTTPException(status_code=400, detail="Enter a task description")
+        if len(task) > 500:
+            raise HTTPException(status_code=400, detail="Task description must be 500 characters or fewer")
+        camera_status = driver.get_camera_status()
+        if any(camera_status[name].get("frames", 0) < 1 for name in ("top", "wrist")):
+            raise HTTPException(status_code=409, detail="Wait for both camera previews to show frames")
+
+        recorder = app.state.web_recorder
+        if recorder is None:
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            base = Path(os.environ.get("ELFIN_WEB_RECORD_ROOT", "./data/web-recordings"))
+            root = (base / stamp).resolve()
+            repo_id = f"local/elfin5-web-{stamp}"
+            try:
+                recorder = await run_in_threadpool(
+                    app.state.recording_factory,
+                    repo_id,
+                    root,
+                    driver.stream_hz,
+                )
+            except ModuleNotFoundError as exc:
+                raise HTTPException(
+                    status_code=503,
+                    detail=(
+                        "Web recording requires LeRobot in this server environment. Start the app "
+                        "with `uv run --project lerobot_robot_elfin5 python -m "
+                        "elfin5_vla_bridge.web_test.server`."
+                    ),
+                ) from exc
+            except Exception as exc:
+                raise HTTPException(status_code=503, detail=f"Could not create LeRobot dataset: {exc}") from exc
+            app.state.web_recorder = recorder
+            app.state.last_recording_path = str(root)
+            app.state.web_recording_error = None
+        try:
+            await run_in_threadpool(recorder.start_episode, task)
+        except Exception as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {
+            "recording": True,
+            "repo_id": recorder.repo_id,
+            "root": str(recorder.root),
+            "task": task,
+        }
+
+    @app.post("/api/record/stop")
+    async def stop_web_episode() -> dict[str, Any]:
+        recorder = app.state.web_recorder
+        if recorder is None or not recorder.recording:
+            raise HTTPException(status_code=409, detail="No web recording episode is active")
+        try:
+            frames = await run_in_threadpool(recorder.stop_episode)
+            if frames < 1:
+                app.state.web_recording_error = "Episode had too few valid camera/state samples to save"
+            else:
+                app.state.web_recording_error = None
+            return {
+                "recording": False,
+                "saved": frames > 0,
+                "frames": frames,
+                "episodes_saved": recorder.episodes_saved,
+                "repo_id": recorder.repo_id,
+                "root": str(recorder.root),
+            }
+        except Exception as exc:
+            app.state.web_recording_error = str(exc)
+            raise HTTPException(status_code=500, detail=f"Could not save episode: {exc}") from exc
+
+    @app.post("/api/record/finish")
+    async def finish_web_recording() -> dict[str, Any]:
+        recorder = app.state.web_recorder
+        if recorder is None:
+            raise HTTPException(status_code=409, detail="No web recording dataset is open")
+        if recorder.recording:
+            raise HTTPException(status_code=409, detail="Stop/save the active episode first")
+        root = str(recorder.root)
+        try:
+            await run_in_threadpool(recorder.finish)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Could not finalize dataset: {exc}") from exc
+        app.state.web_recorder = None
+        app.state.last_recording_path = root
+        return {"dataset_open": False, "root": root}
 
     @app.post("/api/stop")
     async def stop() -> dict[str, Any]:
@@ -315,6 +458,24 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
                 ):
                     observation = await run_in_threadpool(driver.get_telemetry)
                     last_read = time.monotonic()
+                    recorder = app.state.web_recorder
+                    if recorder is not None and recorder.recording:
+                        try:
+                            images = {
+                                name: driver.camera.read(name).rgb
+                                for name in ("top", "wrist")
+                            }
+                            recorded_state = [
+                                *observation["joints_deg"],
+                                float(observation["gripper_target_mm"][0]),
+                            ]
+                            await run_in_threadpool(recorder.add_sample, recorded_state, images)
+                        except Exception as exc:
+                            app.state.web_recording_error = str(exc)
+                            try:
+                                await run_in_threadpool(recorder.stop_episode)
+                            except Exception:
+                                pass
                     telemetry = {
                         "type": "telemetry",
                         "observation": observation,
@@ -330,6 +491,19 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
                         "streaming": driver.streaming,
                         "estop_latched": driver.safety.estop_latched,
                         "commanded_action": driver.commanded_action,
+                        "web_recording": {
+                            "active": bool(recorder is not None and recorder.recording),
+                            "dataset_open": recorder is not None,
+                            "episode_frames": recorder.episode_frames if recorder is not None else 0,
+                            "episodes_saved": recorder.episodes_saved if recorder is not None else 0,
+                            "root": str(recorder.root) if recorder is not None else app.state.last_recording_path,
+                            "error": app.state.web_recording_error,
+                            "available": lerobot_available(),
+                            "connected": driver.connected,
+                            "streaming": driver.streaming,
+                            "gripper_control_enabled": app.state.gripper_control_enabled,
+                            "websocket_active": app.state.websocket_active,
+                        },
                     }
                     await websocket.send_json(telemetry)
                 remaining = period - (time.monotonic() - started)
@@ -348,6 +522,12 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
                 await receiver
             except asyncio.CancelledError:
                 pass
+            recorder = app.state.web_recorder
+            if recorder is not None and recorder.recording:
+                try:
+                    await run_in_threadpool(recorder.stop_episode)
+                except Exception as exc:
+                    app.state.web_recording_error = str(exc)
             if driver.streaming:
                 try:
                     await run_in_threadpool(driver.stop, True)

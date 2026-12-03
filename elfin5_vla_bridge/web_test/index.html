@@ -27,6 +27,10 @@
     .action-heading span { color: #aab6c2; font-size: .9rem; }
     .action-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 8px; margin-bottom: 12px; }
     .action-value { background: #101a23; border-radius: 5px; padding: 8px; }
+    .record-card { border: 1px solid #6c5a92; background: #211b2c; border-radius: 8px; padding: 14px; margin: 18px 0; }
+    .record-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 10px 0; }
+    .record-controls input[type=text] { min-width: 280px; max-width: 100%; padding: 9px; }
+    #record-status { color: #c8b8e8; overflow-wrap: anywhere; }
     .action-value span { display: block; color: #aab6c2; font-size: .8rem; }
     .action-value strong { font-family: ui-monospace, monospace; }
     #action-vector { display: block; overflow-wrap: anywhere; color: #9cdbff; font-family: ui-monospace, monospace; }
@@ -64,6 +68,17 @@
     <button id="stop" class="stop">SOFTWARE STOP</button>
     <button id="reset" class="reset">Reset software stop</button>
   </div>
+  <section class="record-card">
+    <strong>Passive LeRobot recording · no ServoJ</strong>
+    <p class="fineprint">Requires Connect and gripper-only control. Pendant joint motion is sampled; joint action labels use the next measured pose because pendant setpoints are unavailable. Web gripper targets are logged; gripper “feedback” is command echo, not a sensor reading.</p>
+    <div class="record-controls">
+      <label>Task <input id="record-task" type="text" maxlength="500" value="Teleoperate the Elfin5 arm and gripper"></label>
+      <button id="record-start" disabled>Start episode</button>
+      <button id="record-stop" class="stop" disabled>Stop and save episode</button>
+      <button id="record-finish" class="reset" disabled>Finish dataset</button>
+    </div>
+    <div id="record-status">Connect, enable gripper-only control, and start the web app with its LeRobot environment to record.</div>
+  </section>
   <p class="fineprint">Joint keyboard jogs: <code>1/a</code> J1…J6; Cartesian mode uses the same keys for X/Y/Z/RX/RY/RZ (mm/degrees). <code>[</code>/<code>]</code> gripper −/+5 mm; <code>0</code> hold measured pose; <code>Space</code> software stop. Cartesian jogs are anchored to the pose at ServoP start with local safety bounds. Focus a slider to use native slider keys instead.</p>
   <p id="message" role="status"></p>
   <div class="camera-grid">
@@ -215,6 +230,32 @@
       inputs[6].disabled = !streaming && !gripperControlEnabled;
       document.getElementById('enable').disabled = !connected || !motionAllowed || !socketReady || streaming || stopLatched || gripperControlEnabled;
     }
+    function updateRecordingControls(recording = {}) {
+      const active = Boolean(recording.active);
+      const datasetOpen = Boolean(recording.dataset_open);
+      const blockedReason = !recording.available
+        ? 'Restart the web server with the lerobot_robot_elfin5 environment.'
+        : (!recording.connected
+          ? 'Connect to the robot first.'
+          : (!recording.websocket_active
+            ? 'Keep this control page connected; its WebSocket is not active.'
+            : (!recording.gripper_control_enabled
+              ? 'Enable gripper-only control first.'
+              : (recording.streaming ? 'Stop the bridge arm stream before recording.' : ''))));
+      document.getElementById('record-start').disabled = !recording.ready || active;
+      document.getElementById('record-stop').disabled = !active;
+      document.getElementById('record-finish').disabled = !datasetOpen || active;
+      document.getElementById('record-task').disabled = active;
+      const path = recording.root ? ` · ${recording.root}` : '';
+      const text = recording.error
+        ? `Recording error: ${recording.error}${path}`
+        : (active
+          ? `Recording · ${recording.episode_frames || 0} frames${path}`
+          : (datasetOpen
+            ? `Dataset open · ${recording.episodes_saved || 0} episode(s) saved${path}${blockedReason ? ` · ${blockedReason}` : ''}`
+            : (recording.root ? `Last dataset: ${recording.root}` : (blockedReason || 'Ready to record.'))));
+      document.getElementById('record-status').textContent = text;
+    }
     document.getElementById('control-mode').onchange = async event => {
       if (streaming) { event.target.value = controlMode; msg('Stop Servo streaming before changing control space.'); return; }
       const requestedMode = event.target.value;
@@ -249,6 +290,31 @@
       try { await request('/api/gripper/disable'); await refreshStatus(); msg('Gripper-only control disabled.'); }
       catch (e) { msg(e.message); }
     };
+    document.getElementById('record-start').onclick = async () => {
+      try {
+        const result = await request('/api/record/start', {
+          task:document.getElementById('record-task').value,
+        });
+        await refreshStatus();
+        msg(`Recording episode for “${result.task}”. Pendant joints remain outside the web arm stream.`);
+      } catch (e) { msg(`Could not start recording: ${e.message}`); }
+    };
+    document.getElementById('record-stop').onclick = async () => {
+      try {
+        const result = await request('/api/record/stop');
+        await refreshStatus();
+        msg(result.saved
+          ? `Episode saved with ${result.frames} frames at 15 Hz.`
+          : 'No episode saved: keep recording until at least two valid joint/camera samples arrive.');
+      } catch (e) { msg(`Could not save episode: ${e.message}`); }
+    };
+    document.getElementById('record-finish').onclick = async () => {
+      try {
+        const result = await request('/api/record/finish');
+        await refreshStatus();
+        msg(`Dataset finalized at ${result.root}.`);
+      } catch (e) { msg(`Could not finalize dataset: ${e.message}`); }
+    };
     async function refreshStatus() {
       const s = await (await fetch('/api/status')).json();
       connected = s.connected; streaming = s.streaming; motionAllowed = s.motion_allowed;
@@ -268,6 +334,7 @@
         : 'Disconnected';
       document.getElementById('motion').textContent = s.estop_latched ? 'Software stop latched' : (motionAllowed ? 'Motion configured · confirmation required' : 'Motion disabled by server config');
       updateGripperControls(s);
+      updateRecordingControls(s.web_recording);
       document.getElementById('rate').textContent = s.stream_hz;
       document.getElementById('connect').disabled = connected;
     }
@@ -363,6 +430,7 @@
             gripper_control_enabled: data.gripper_control_enabled,
             gripper_command_active: data.gripper_command_active,
           });
+          updateRecordingControls(data.web_recording);
           document.getElementById('connection').textContent = streaming
             ? `Connected · Servo${controlMode === 'cartesian' ? 'P' : 'J'} streaming`
             : (gripperControlEnabled ? 'Connected · gripper-only control' : 'Connected · read-only');

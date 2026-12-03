@@ -1,3 +1,4 @@
+import numpy as np
 from fastapi.testclient import TestClient
 
 from elfin5_vla_bridge.robot.elfin5_robot import Elfin5Robot
@@ -53,16 +54,48 @@ class FakeCamera:
         pass
 
     def read(self, _name):
-        return type("Frame", (), {"rgb": None})()
+        return type("Frame", (), {"rgb": np.zeros((480, 640, 3), dtype=np.uint8)})()
 
     def status(self):
-        return {}
+        return {name: {"frames": 1, "last_frame_age_sec": 0.0} for name in self.camera_names}
 
     def mjpeg_frames(self, _name):
         return iter(())
 
     def disconnect(self):
         pass
+
+
+class FakeRecorder:
+    def __init__(self, repo_id, root, fps):
+        self.repo_id = repo_id
+        self.root = root
+        self.fps = fps
+        self.recording = False
+        self.episode_frames = 0
+        self.episodes_saved = 0
+        self.samples = []
+
+    def start_episode(self, task):
+        self.recording = True
+        self.task = task
+        self.episode_frames = 0
+        self.samples = []
+
+    def add_sample(self, state, images):
+        self.samples.append((state, images))
+        if len(self.samples) > 1:
+            self.episode_frames += 1
+        return len(self.samples) > 1
+
+    def stop_episode(self):
+        self.recording = False
+        self.episodes_saved += int(self.episode_frames > 0)
+        return self.episode_frames
+
+    def finish(self):
+        if self.recording:
+            self.stop_episode()
 
 
 def test_websocket_routes_cartesian_action_through_servo_p():
@@ -148,3 +181,44 @@ def test_read_only_gripper_mode_controls_gripper_while_teach_pendant_moves_arm()
         assert result.status_code == 200
         assert ("gripper", 60.0) in transport.events
         assert robot.streaming is False
+
+
+def test_web_recording_captures_joint_gripper_and_camera_samples_without_servoj():
+    transport = FakeTransport()
+    robot = Elfin5Robot(
+        transport=transport,
+        camera=FakeCamera(),
+        motion_allowed=True,
+        gripper_allowed=True,
+    )
+    with TestClient(create_app(robot, recording_factory=FakeRecorder)) as client:
+        assert client.post("/api/connect").status_code == 200
+        with client.websocket_connect("/ws") as socket:
+            assert socket.receive_json()["type"] == "status"
+            assert client.post(
+                "/api/gripper/enable", json={"confirm_safety": True}
+            ).status_code == 200
+            started = client.post(
+                "/api/record/start",
+                json={"task": "Move the arm using the pendant"},
+            )
+            assert started.status_code == 200
+            assert started.json()["recording"] is True
+            assert client.post("/api/gripper/disable").status_code == 409
+
+            while len(client.app.state.web_recorder.samples) < 2:
+                message = socket.receive_json()
+                assert message["type"] == "telemetry"
+
+            saved = client.post("/api/record/stop")
+            assert saved.status_code == 200
+            assert saved.json()["frames"] == 1
+            recorder = client.app.state.web_recorder
+            state, images = recorder.samples[0]
+            assert state == [0.0] * 6 + [0.0]
+            assert set(images) == {"top", "wrist"}
+            assert images["top"].shape == (480, 640, 3)
+            assert robot.streaming is False
+
+            finished = client.post("/api/record/finish")
+            assert finished.status_code == 200

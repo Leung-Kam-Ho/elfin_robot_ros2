@@ -194,6 +194,30 @@ session. The standalone curses teleop works in an interactive terminal; the web
 UI keyboard/sliders work in the browser. The LeRobot recording command above
 uses the `elfin5_keyboard` teleoperator.
 
+### Record pendant motion and web gripper targets
+
+The web app also has a passive LeRobot recording mode. It does **not** start
+ServoJ: the teach pendant can move the arm while the web app controls the
+gripper. Start the server inside the LeRobot environment so the web process can
+write native LeRobot datasets:
+
+```sh
+ELFIN_SERVO_ALLOW_GRIPPER=true PYTHONPATH="$PWD" \
+  uv run --project lerobot_robot_elfin5 \
+  python -m elfin5_vla_bridge.web_test.server
+```
+
+In the UI, connect read-only, confirm the gripper area is clear, enable
+gripper-only control, enter the task instruction, and click **Start episode**.
+Move the arm with the teach pendant and use the web gripper slider as needed.
+Click **Stop and save episode** at the end; repeat for more episodes, then click
+**Finish dataset**. The UI displays the local dataset directory. Samples are
+collected at 15 Hz with joint-state and camera observations. Because pendant
+joint setpoints are not available over this interface, each joint action is
+approximated by the next measured joint pose. Gripper state/action uses the web
+command echo; it is **not measured physical gripper position** because there is
+no gripper position sensor. Do not treat those values as sensor feedback.
+
 Both plugin config flags and the `.env` gates are required for hardware writes.
 The plugin prompts you to type `RECORD` before starting ServoJ. It registers
 the scalar features in this order: `j1..j6` in degrees, then
