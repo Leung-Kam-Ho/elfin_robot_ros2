@@ -82,10 +82,11 @@ uv run python scripts/teleop_keyboard.py
 ```
 
 It requires `ELFIN_SERVO_ALLOW_MOTION=true` and asks you to type `HOLD` before
-starting. Keys jog joints by 1 degree: `1/q` J1, `2/w` J2, `3/e` J3, `4/r` J4,
-`5/t` J5, and `6/y` J6. `[` / `]` jog the gripper by 5 mm. `0` holds the latest
-measured pose. Space or Escape requests a latched software stop. All targets pass
-through `Elfin5Robot.send_action()` and its shared safety controller.
+starting. Keys jog joints by 1 degree: `1/a` J1, `2/s` J2, `3/d` J3, `4/f` J4,
+`5/g` J5, and `6/h` J6. These avoid LeRobot's `q`/`r`/`n` recording hotkeys.
+`[` / `]` jog the gripper by 5 mm. `0` holds the latest measured pose. Space or
+Escape requests a latched software stop. All targets pass through
+`Elfin5Robot.send_action()` and its shared safety controller.
 
 The web UI uses the same keys when the page body has focus; sliders remain
 available for absolute targets. Its WebSocket runs at 15 Hz and keeps only the

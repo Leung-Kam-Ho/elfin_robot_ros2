@@ -14,18 +14,12 @@ from elfin5_vla_bridge.robot.safety import JOINT_LIMITS_DEG, JOINT_NAMES
 
 
 KEY_JOGS = {
-    "1": (0, 1.0),
-    "q": (0, -1.0),
-    "2": (1, 1.0),
-    "w": (1, -1.0),
-    "3": (2, 1.0),
-    "e": (2, -1.0),
-    "4": (3, 1.0),
-    "r": (3, -1.0),
-    "5": (4, 1.0),
-    "t": (4, -1.0),
-    "6": (5, 1.0),
-    "y": (5, -1.0),
+    "1": (0, 1.0), "a": (0, -1.0),
+    "2": (1, 1.0), "s": (1, -1.0),
+    "3": (2, 1.0), "d": (2, -1.0),
+    "4": (3, 1.0), "f": (3, -1.0),
+    "5": (4, 1.0), "g": (4, -1.0),
+    "6": (5, 1.0), "h": (5, -1.0),
 }
 GRIPPER_JOG_MM = 5.0
 
@@ -133,7 +127,7 @@ def run_keyboard_teleop(robot: Elfin5Robot) -> None:
 
                 screen.erase()
                 screen.addstr(0, 0, f"Elfin5 keyboard teleop · {CONTROL_HZ:g} Hz")
-                screen.addstr(2, 0, "1/q J1   2/w J2   3/e J3   4/r J4   5/t J5   6/y J6 (+/- 1°)")
+                screen.addstr(2, 0, "1/a J1   2/s J2   3/d J3   4/f J4   5/g J5   6/h J6 (+/- 1°)")
                 screen.addstr(3, 0, "[/] gripper -/+ 5 mm   0 hold measured pose   SPACE/ESC software stop")
                 action = teleop.action
                 screen.addstr(5, 0, "action [j1..j6 deg, gripper mm]:")

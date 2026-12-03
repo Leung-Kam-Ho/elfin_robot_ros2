@@ -55,7 +55,7 @@
     <button id="stop" class="stop">SOFTWARE STOP</button>
     <button id="reset" class="reset">Reset software stop</button>
   </div>
-  <p class="fineprint">Keyboard jogs: <code>1/q</code> J1, <code>2/w</code> J2, <code>3/e</code> J3, <code>4/r</code> J4, <code>5/t</code> J5, <code>6/y</code> J6; <code>[</code>/<code>]</code> gripper −/+5 mm; <code>0</code> hold measured pose; <code>Space</code> software stop. Focus a slider to use its native keys instead.</p>
+  <p class="fineprint">Keyboard jogs: <code>1/a</code> J1, <code>2/s</code> J2, <code>3/d</code> J3, <code>4/f</code> J4, <code>5/g</code> J5, <code>6/h</code> J6; <code>[</code>/<code>]</code> gripper −/+5 mm; <code>0</code> hold measured pose; <code>Space</code> software stop. Focus a slider to use its native keys instead.</p>
   <p id="message" role="status"></p>
   <div class="camera-grid">
     <figure class="camera">
@@ -156,7 +156,7 @@
         return;
       }
       const key = event.key.toLowerCase();
-      const jogs = {'1':[0,1], 'q':[0,-1], '2':[1,1], 'w':[1,-1], '3':[2,1], 'e':[2,-1], '4':[3,1], 'r':[3,-1], '5':[4,1], 't':[4,-1], '6':[5,1], 'y':[5,-1]};
+      const jogs = {'1':[0,1], 'a':[0,-1], '2':[1,1], 's':[1,-1], '3':[2,1], 'd':[2,-1], '4':[3,1], 'f':[3,-1], '5':[4,1], 'g':[4,-1], '6':[5,1], 'h':[5,-1]};
       if (jogs[key]) {
         event.preventDefault();
         const [index, direction] = jogs[key];
