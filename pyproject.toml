@@ -8,6 +8,8 @@ dependencies = [
     "httpx>=0.27,<1",
     "flask>=3.0,<4",
     "opencv-python-headless>=5.1.0.95",
+    "fastapi>=0.110,<0.116",
+    "uvicorn[standard]>=0.27,<0.35",
 ]
 
 [project.scripts]
@@ -18,7 +20,11 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["elfin_dev_tools/src/elfin_dev_tools"]
+packages = [
+    "elfin_dev_tools/src/elfin_dev_tools",
+    "elfin5_vla_bridge",
+    "elfin_tcp_driver/elfin_tcp_driver",
+]
 
 [dependency-groups]
 dev = [
@@ -26,4 +32,8 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["elfin_dev_tools/tests"]
+testpaths = [
+    "elfin_dev_tools/tests",
+    "elfin5_vla_bridge/tests",
+    "elfin_tcp_driver/test",
+]

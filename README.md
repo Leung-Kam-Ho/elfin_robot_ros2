@@ -15,6 +15,46 @@ over HTTP, and use the host-side `elfin` CLI.
 For a quick handoff to the current camera, Docker MoveIt, and TUI setup, see
 [docs/current_setup.md](docs/current_setup.md).
 
+The separate local ServoJ streaming test bridge is documented in
+[elfin5_vla_bridge/README.md](elfin5_vla_bridge/README.md). It is read-only by
+default and does not replace the existing MoveIt/TCP workflow.
+
+## Local ServoJ web test and USB cameras
+
+Start the local UI from the repository root with:
+
+```sh
+uv sync
+ELFIN_SERVO_ALLOW_MOTION=true uv run python -m elfin5_vla_bridge.web_test.server
+```
+
+Open <http://127.0.0.1:8080/>. The app binds to localhost. Click **Connect
+(read-only)** to read robot state and start the camera captures; the wrist and
+top/scene previews are shown above the joint controls. See the bridge README for
+the action units, safety behavior, and configuration. Do not enable or move the
+arm unless you are at the robot with the workcell checked and physical E-stop
+within reach.
+
+On the current host, `/dev/video0` and `/dev/video2` are the image-capture
+interfaces; `/dev/video1` and `/dev/video3` are metadata interfaces, not image
+streams. The default mapping follows the existing wrist-first ordering:
+
+| Camera | Current capture node | Corresponding by-path link |
+| --- | --- | --- |
+| Wrist | `/dev/video0` | `/dev/v4l/by-path/platform-NVDA8000:02-usb-0:1:1.0-video-index0` |
+| Top / scene | `/dev/video2` | `/dev/v4l/by-path/platform-NVDA8000:00-usb-0:1.2:1.0-video-index0` |
+
+The bridge defaults to the simpler `/dev/videoN` paths; the by-path links are
+aliases for those nodes on this host. Device numbers can change and the bridge
+supports overrides with `ELFIN_CAMERA_WRIST_DEVICE` and
+`ELFIN_CAMERA_TOP_DEVICE`. Both
+cameras have generic UVC names, so confirm the physical roles in the preview and
+swap the values if needed. The process user must have read/write access to the
+capture nodes (normally by membership in the `video` group). If required, add
+the user with `sudo usermod -aG video "$USER"`, then log out and back in before
+restarting the server. Camera capture targets 30 FPS; actual rate depends on the
+camera mode and USB bandwidth.
+
 ---
 
 ## Quick start

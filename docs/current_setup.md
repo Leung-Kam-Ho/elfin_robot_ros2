@@ -19,7 +19,9 @@ policy or autonomous motion bridge is part of this setup.
 - The host camera server is `utils/camera_stream.py`. It uses OpenCV to serve
   MJPEG on port `6081`; the browser page is <http://localhost:6081/>.
 - The established stream ordering is **camera 0 = wrist, camera 1 = scene**.
-  Pass the matching V4L2 capture devices to the server in that order.
+- The ServoJ web test also has wrist and top/scene RGB previews. It reads the
+  same V4L2 devices through `elfin5_vla_bridge/robot/camera_stub.py` after
+  connecting to the robot.
 
 ## Resume the setup
 
@@ -39,16 +41,18 @@ Start the camera server in a host terminal:
 
 ```sh
 ls -l /dev/video*
-uv run python utils/camera_stream.py --devices <WRIST_CAPTURE_DEVICE> <SCENE_CAPTURE_DEVICE>
+uv run python utils/camera_stream.py --devices \
+  /dev/v4l/by-path/platform-NVDA8000:02-usb-0:1:1.0-video-index0 \
+  /dev/v4l/by-path/platform-NVDA8000:00-usb-0:1.2:1.0-video-index0
 ```
 
-Replace the placeholders with the actual V4L2 **capture** nodes on this boot.
-Device numbers can change after reconnecting cameras. Some `/dev/video*` nodes
-are metadata nodes, not image capture devices. Previously `/dev/video3` was a
-metadata node, so do not assume that `video2` and `video3` are a usable pair.
-The camera server needs permission to open the devices (normally membership in
-the host `video` group). If it reports permission errors, fix host device
-permissions and log in again before retrying. Check both images at
+Those links currently resolve to `/dev/video0` (wrist) and `/dev/video2`
+(scene/top), the two **capture** interfaces. `/dev/video1` and `/dev/video3`
+are metadata interfaces, not image streams. The by-path links survive normal
+`/dev/videoN` renumbering, but verify the preview after reconnecting or moving a
+camera. Both UVC devices have generic names; swap the two paths if the physical
+roles appear reversed. The process user needs permission to open the nodes
+(normally membership in the host `video` group). Check both images at
 <http://localhost:6081/>.
 
 ## TUI controls
@@ -84,4 +88,3 @@ gripper or surrounding workspace.
 - Camera streaming is a separate host process and must be started manually.
 - The Docker Compose file currently maps host camera devices for the desktop;
   the host stream script still needs the real capture-node paths.
-
