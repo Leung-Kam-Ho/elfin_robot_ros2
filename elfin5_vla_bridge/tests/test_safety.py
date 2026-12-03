@@ -19,12 +19,18 @@ class FakeTransport:
     def read_joint_positions_deg(self):
         return list(self.position)
 
-    def start_servo(self, period_sec, lookahead_sec):
+    def start_servo(self, period_sec, lookahead_sec, mode="joint"):
         self.started = True
 
     def push_servo_j(self, positions):
         self.commands.append(list(positions))
         self.events.append(("arm", list(positions)))
+
+    def read_cartesian_pose_mm_deg(self):
+        return [500.0, 0.0, 500.0, 0.0, 0.0, 0.0]
+
+    def push_servo_p(self, pose):
+        self.events.append(("cartesian", list(pose)))
 
     def send_gripper_position_mm(self, position_mm):
         self.gripper_commands.append(float(position_mm))
@@ -111,6 +117,18 @@ def test_safety_rejects_gripper_position_outside_millimetre_range():
         safety.validate_target([0, 0, 0, 0, 0, 0, 140.1])
 
 
+def test_cartesian_safety_anchors_pose_and_clamps_translation_steps():
+    safety = SafetyController()
+    safety.initialize_cartesian([500, 0, 500, 0, 0, 0], gripper_mm=20)
+    target = safety.note_cartesian_action([510, 0, 500, 0, 0, 0, 25])
+    result = safety.step_cartesian_toward(target)
+    assert result == [501, 0, 500, 0, 0, 0, 25]
+    with pytest.raises(SafetyError, match="50 mm safety envelope"):
+        safety.validate_cartesian_target([551, 0, 500, 0, 0, 0, 25])
+    with pytest.raises(SafetyError, match="15 degree safety envelope"):
+        safety.validate_cartesian_target([500, 0, 500, 16, 0, 0, 25])
+
+
 def test_motion_is_disabled_by_default():
     robot = Elfin5Robot(transport=FakeTransport(), camera=FakeCamera())
     robot.connect()
@@ -166,5 +184,24 @@ def test_action_dispatches_joints_then_physical_gripper_target():
         ("gripper", 140.0),
     ]
 
+    robot.stop()
+    robot.disconnect()
+
+
+def test_cartesian_servo_mode_clamps_local_pose_and_keeps_mm_gripper():
+    transport = FakeTransport()
+    robot = Elfin5Robot(
+        transport=transport,
+        camera=FakeCamera(),
+        motion_allowed=True,
+    )
+    robot.connect()
+    robot.start_streaming(mode="cartesian")
+    transport.events.clear()
+
+    result = robot.send_cartesian_action([510, 0, 500, 0, 0, 0, 35])
+
+    assert result == [501, 0, 500, 0, 0, 0, 35]
+    assert transport.events[-1] == ("cartesian", [501, 0, 500, 0, 0, 0])
     robot.stop()
     robot.disconnect()

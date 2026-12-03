@@ -63,16 +63,12 @@ class GripperStub:
 
     def send_position_mm(self, position_mm: float) -> None:
         """Accept an absolute target in mm and optionally invoke its TCP callback."""
-        position_mm = float(position_mm)
-        if not math.isfinite(position_mm) or not 0.0 <= position_mm <= 140.0:
-            raise ValueError("Gripper target must be finite and in the range 0..140 mm")
-
+        position_mm = self._validate_position(position_mm)
         with self._command_lock:
             with self._lock:
                 if position_mm == self._target_mm:
                     return
                 self._last_error = None
-
             # Called only after PushServoJ by Elfin5Robot.stream_tick, so an
             # action is dispatched as one ordered joint-then-gripper pair.
             if self._command_callback is not None:
@@ -88,6 +84,14 @@ class GripperStub:
                 self._feedback_normalized = position_mm / GRIPPER_OPEN_MM
                 self._last_error = None
 
+    def set_command_echo_mm(self, position_mm: float) -> None:
+        """Update fake command-state after an independently completed TCP move."""
+        position_mm = self._validate_position(position_mm)
+        with self._command_lock, self._lock:
+            self._target_mm = position_mm
+            self._feedback_normalized = position_mm / GRIPPER_OPEN_MM
+            self._last_error = None
+
     def open(self) -> None:
         self.send_position_mm(GRIPPER_OPEN_MM)
 
@@ -99,3 +103,10 @@ class GripperStub:
             self._target_mm = GRIPPER_CLOSED_MM
             self._feedback_normalized = 0.0
             self._last_error = None
+
+    @staticmethod
+    def _validate_position(position_mm: float) -> float:
+        position_mm = float(position_mm)
+        if not math.isfinite(position_mm) or not 0.0 <= position_mm <= GRIPPER_OPEN_MM:
+            raise ValueError("Gripper target must be finite and in the range 0..140 mm")
+        return position_mm

@@ -129,9 +129,12 @@ class Elfin5Robot:
         self.stream_hz = float(stream_hz)
         self.connected = False
         self.streaming = False
+        self.stream_mode: str | None = None
         self._last_joint_deg: list[float] | None = None
         self._last_action: list[float] | None = None
         self._target_action: list[float] | None = None
+        self._last_cartesian_action: list[float] | None = None
+        self._target_cartesian_action: list[float] | None = None
         self._motion_lock = threading.RLock()
 
     def connect(self, calibrate: bool = False) -> dict[str, Any]:
@@ -181,13 +184,28 @@ class Elfin5Robot:
             },
         }
 
+    def get_cartesian_pose(self) -> list[float]:
+        """Read controller TCP `[X,Y,Z,RX,RY,RZ]` (mm and controller degrees)."""
+        self._require_connected()
+        return self.transport.read_cartesian_pose_mm_deg()
+
     def get_camera_status(self) -> dict[str, dict]:
         return self.camera.status()
 
     def get_gripper_status(self) -> dict[str, Any]:
         return self.gripper.status()
 
-    def command_gripper_position_mm(self, position_mm: float) -> dict[str, Any]:
+    @property
+    def commanded_action(self) -> list[float] | None:
+        if self.stream_mode == "cartesian":
+            return self.safety.commanded_cartesian_action
+        return self.safety.commanded_action
+
+    def command_gripper_position_mm(
+        self,
+        position_mm: float,
+        wait_for_completion: bool = False,
+    ) -> dict[str, Any]:
         """Set a gripper target independently of arm ServoJ streaming."""
         self._require_connected()
         if self.streaming and self.gripper.hardware_enabled:
@@ -197,8 +215,16 @@ class Elfin5Robot:
         if self._last_joint_deg is None:
             self._last_joint_deg = self.transport.read_joint_positions_deg()
         self.safety.validate_target([*self._last_joint_deg, float(position_mm)])
-        self.gripper.send_position_mm(position_mm)
+        if wait_for_completion and self.gripper.hardware_enabled:
+            self.transport.move_gripper_position_mm(position_mm)
+            self.gripper.set_command_echo_mm(position_mm)
+        else:
+            self.gripper.send_position_mm(position_mm)
         return self.gripper.status()
+
+    def check_gripper_ready(self, allow_arm_motion: bool = False) -> None:
+        self._require_connected()
+        self.transport.check_gripper_ready(allow_arm_motion=allow_arm_motion)
 
     def read_gripper_moving(self) -> bool:
         """Read Robotiq busy status (not measured position)."""
@@ -209,9 +235,11 @@ class Elfin5Robot:
         """Yield encoded preview frames through the camera interface."""
         return self.camera.mjpeg_frames(name)
 
-    def start_streaming(self) -> None:
+    def start_streaming(self, mode: str = "joint") -> None:
         with self._motion_lock:
             self._require_connected()
+            if mode not in ("joint", "cartesian"):
+                raise ValueError("stream mode must be 'joint' or 'cartesian'")
             if not self.motion_allowed:
                 raise PermissionError(
                     "Motion is disabled. Set ELFIN_SERVO_ALLOW_MOTION=true after "
@@ -220,23 +248,45 @@ class Elfin5Robot:
             if self.safety.estop_latched:
                 raise SafetyError("Software stop is latched")
             if self.streaming:
+                if self.stream_mode != mode:
+                    raise RuntimeError("Stop the current stream before changing control mode")
                 return
             try:
-                # Preserve the last gripper target across a stop/restart cycle.
-                hold_action = list(self._last_action)
-                hold_action[6] = self.gripper.get_target_mm()
-                self.transport.start_servo(
-                    period_sec=1.0 / self.stream_hz, lookahead_sec=0.1
-                )
-                # Seed the online controller with the measured current pose as a hold.
-                self.transport.push_servo_j(hold_action[:6])
-                self.safety.note_action(hold_action)
-                self._target_action = list(hold_action)
-                self._last_action = list(hold_action)
+                if mode == "joint":
+                    self._start_joint_stream()
+                else:
+                    self._start_cartesian_stream()
                 self.streaming = True
+                self.stream_mode = mode
             except Exception:
                 self.stop(latch=True)
                 raise
+
+    def _start_joint_stream(self) -> None:
+        assert self._last_action is not None
+        hold_action = list(self._last_action)
+        hold_action[6] = self.gripper.get_target_mm()
+        self.transport.start_servo(
+            period_sec=1.0 / self.stream_hz, lookahead_sec=0.1
+        )
+        self.transport.push_servo_j(hold_action[:6])
+        self.safety.note_action(hold_action)
+        self._target_action = list(hold_action)
+        self._last_action = list(hold_action)
+
+    def _start_cartesian_stream(self) -> None:
+        pose = self.transport.read_cartesian_pose_mm_deg()
+        gripper_mm = self.gripper.get_target_mm()
+        hold_action = self.safety.initialize_cartesian(pose, gripper_mm)
+        self.transport.start_servo(
+            period_sec=1.0 / self.stream_hz,
+            lookahead_sec=0.1,
+            mode="cartesian",
+        )
+        self.transport.push_servo_p(pose)
+        self.safety.note_cartesian_action(hold_action)
+        self._target_cartesian_action = list(hold_action)
+        self._last_cartesian_action = list(hold_action)
 
     def set_action_target(self, action: Sequence[float]) -> list[float]:
         """Set an absolute target and refresh the watchdog; send no packet yet."""
@@ -244,9 +294,25 @@ class Elfin5Robot:
             self._require_connected()
             if not self.streaming:
                 raise RuntimeError("Streaming is not enabled")
+            if self.stream_mode != "joint":
+                raise RuntimeError("Joint send_action requires joint-space streaming")
             target = self.safety.validate_target(action)
             self._target_action = self.safety.note_action(target)
             return list(self._target_action)
+
+    def set_cartesian_action_target(self, action: Sequence[float]) -> list[float]:
+        """Set absolute `[x,y,z,rx,ry,rz,gripper_mm]` TCP target values."""
+        with self._motion_lock:
+            self._require_connected()
+            if not self.streaming or self.stream_mode != "cartesian":
+                raise RuntimeError("Cartesian targets require Cartesian ServoP streaming")
+            self._target_cartesian_action = self.safety.note_cartesian_action(action)
+            return list(self._target_cartesian_action)
+
+    def send_cartesian_action(self, action: Sequence[float]) -> list[float]:
+        """Apply one Cartesian TCP target, clamped by the Cartesian safety envelope."""
+        self.set_cartesian_action_target(action)
+        return self.stream_tick()
 
     def stream_tick(self) -> list[float]:
         """Send one safety-limited tick toward the latest absolute target."""
@@ -257,19 +323,31 @@ class Elfin5Robot:
             if self.safety.watchdog_expired():
                 self.stop(latch=True)
                 raise SafetyError("Action watchdog expired; software stop was triggered")
-            if self._target_action is None:
-                raise SafetyError("No action target is available")
-            limited = self.safety.step_toward(self._target_action)
-            try:
-                self.transport.push_servo_j(limited[:6])
-                # Dispatch one action vector in order: joints first, followed
-                # by a changed gripper target on the same TCP session.
-                self.gripper.send_position_mm(limited[6])
-            except Exception:
-                self.stop(latch=True)
-                raise
-            self._last_action = limited
-            return list(limited)
+            if self.stream_mode == "joint":
+                if self._target_action is None:
+                    raise SafetyError("No joint action target is available")
+                limited = self.safety.step_toward(self._target_action)
+                try:
+                    self.transport.push_servo_j(limited[:6])
+                    self.gripper.send_position_mm(limited[6])
+                except Exception:
+                    self.stop(latch=True)
+                    raise
+                self._last_action = limited
+                return list(limited)
+            if self.stream_mode == "cartesian":
+                if self._target_cartesian_action is None:
+                    raise SafetyError("No Cartesian action target is available")
+                limited = self.safety.step_cartesian_toward(self._target_cartesian_action)
+                try:
+                    self.transport.push_servo_p(limited[:6])
+                    self.gripper.send_position_mm(limited[6])
+                except Exception:
+                    self.stop(latch=True)
+                    raise
+                self._last_cartesian_action = limited
+                return list(limited)
+            raise RuntimeError("No active stream mode")
 
     def send_action(self, action: Sequence[float]) -> list[float]:
         """Accept and immediately apply one absolute target `[j1..j6, gripper]`.
@@ -290,6 +368,7 @@ class Elfin5Robot:
                     self.transport.stop()
                 finally:
                     self.streaming = False
+                    self.stream_mode = None
 
     def reset_stop(self) -> None:
         if self.streaming:
@@ -306,6 +385,7 @@ class Elfin5Robot:
             self.transport.disconnect()
             self.connected = False
             self.streaming = False
+            self.stream_mode = None
 
     def _require_connected(self) -> None:
         if not self.connected:

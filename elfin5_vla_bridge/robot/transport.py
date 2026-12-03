@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import sys
+import time
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -65,6 +66,7 @@ class ElfinTcpTransport:
         )
         self._connected = False
         self._servo_started = False
+        self._servo_mode: str | None = None
 
     def connect(self) -> None:
         """Open/validate a protocol session without enabling or moving the arm."""
@@ -103,9 +105,16 @@ class ElfinTcpTransport:
         if error != 0:
             raise ProtocolError(f"Robot reports an error (ReadRobotState={state})")
 
-    def start_servo(self, period_sec: float, lookahead_sec: float = 0.1) -> None:
+    def start_servo(
+        self,
+        period_sec: float,
+        lookahead_sec: float = 0.1,
+        mode: str = "joint",
+    ) -> None:
         if not self._connected:
             raise RuntimeError("Transport is not connected")
+        if mode not in ("joint", "cartesian"):
+            raise ValueError("Servo mode must be 'joint' or 'cartesian'")
         if not (math.isfinite(period_sec) and period_sec >= 0.015):
             raise ValueError("Servo period must be finite and at least 0.015 seconds")
         if not (math.isfinite(lookahead_sec) and 0.05 <= lookahead_sec <= 0.2):
@@ -115,15 +124,38 @@ class ElfinTcpTransport:
             f"StartServo,{self.robot_id},{period_sec:.4f},{lookahead_sec:.4f},;"
         )
         self._servo_started = True
+        self._servo_mode = mode
 
     def push_servo_j(self, positions_deg: Sequence[float]) -> None:
         """Push one absolute six-joint setpoint (degrees), never a delta."""
-        if not self._servo_started:
-            raise RuntimeError("StartServo must be called before PushServoJ")
+        if not self._servo_started or self._servo_mode != "joint":
+            raise RuntimeError("StartServo must be started in joint mode before PushServoJ")
         values = [float(value) for value in positions_deg]
         if len(values) != 6 or not all(math.isfinite(value) for value in values):
             raise ValueError("PushServoJ requires six finite absolute angles in degrees")
         command = "PushServoJ,{},{},;".format(
+            self.robot_id, ",".join(f"{value:.6f}" for value in values)
+        )
+        self.client.request(command)
+
+    def read_cartesian_pose_mm_deg(self) -> list[float]:
+        """Read controller TCP pose `[X,Y,Z,RX,RY,RZ]` in mm and degrees."""
+        fields = self.client.request(f"ReadPcsActualPos,{self.robot_id},;")
+        if len(fields) != 6:
+            raise ProtocolError(f"Expected six Cartesian pose values, received {fields}")
+        pose = [float(value) for value in fields]
+        if not all(math.isfinite(value) for value in pose):
+            raise ProtocolError(f"Non-finite Cartesian pose received: {fields}")
+        return pose
+
+    def push_servo_p(self, pose_mm_deg: Sequence[float]) -> None:
+        """Push one absolute Cartesian target `[X,Y,Z,RX,RY,RZ]` (mm/degrees)."""
+        if not self._servo_started or self._servo_mode != "cartesian":
+            raise RuntimeError("StartServo must be started in Cartesian mode before PushServoP")
+        values = [float(value) for value in pose_mm_deg]
+        if len(values) != 6 or not all(math.isfinite(value) for value in values):
+            raise ValueError("PushServoP requires six finite Cartesian values in mm/degrees")
+        command = "PushServoP,{},{},;".format(
             self.robot_id, ",".join(f"{value:.6f}" for value in values)
         )
         self.client.request(command)
@@ -142,14 +174,55 @@ class ElfinTcpTransport:
             raise RuntimeError("Transport is not connected")
         return parse_robotiq_moving(self.client.request("RobotiqStatus,;"))
 
+    def check_gripper_ready(self, allow_arm_motion: bool = False) -> None:
+        """Check controller health before independent Robotiq commands.
+
+        Gripper-only pendant assistance may run alongside arm motion, matching
+        the normal combined ServoJ/gripper path; callers opt into that explicitly.
+        """
+        dcs = self.client.request("ReadDCSStatus,;")
+        if len(dcs) != 1 or int(dcs[0]) != 10:
+            raise ProtocolError(f"DCS is not normal (ReadDCSStatus={dcs})")
+        state = self.client.request(f"ReadRobotState,{self.robot_id},;")
+        if len(state) < 8:
+            raise ProtocolError(f"Malformed ReadRobotState response: {state}")
+        if int(state[0]) != 0 and not allow_arm_motion:
+            raise ProtocolError("Arm is moving; wait for it to stop before commanding Robotiq")
+        if int(state[2]) != 0:
+            raise ProtocolError(f"Robot reports an error (ReadRobotState={state})")
+
+    def move_gripper_position_mm(
+        self,
+        position_mm: float,
+        speed_mm_s: float = 250,
+        force: float = 10,
+        timeout_sec: float = 15.0,
+        poll_period_sec: float = 0.1,
+    ) -> None:
+        """Send Robotiq target and wait until its moving bit clears."""
+        if not math.isfinite(timeout_sec) or timeout_sec <= 0:
+            raise ValueError("timeout_sec must be positive and finite")
+        if not math.isfinite(poll_period_sec) or poll_period_sec <= 0:
+            raise ValueError("poll_period_sec must be positive and finite")
+        self.check_gripper_ready()
+        self.client.request(format_robotiq_command(position_mm, speed_mm_s, force))
+        deadline = time.monotonic() + timeout_sec
+        while time.monotonic() < deadline:
+            if not self.read_gripper_moving():
+                return
+            time.sleep(poll_period_sec)
+        raise ProtocolError("Timed out waiting for Robotiq motion to complete")
+
     def stop(self) -> None:
         """Request a controller stop; this is not a certified physical E-stop."""
         try:
             self.client.request(f"GrpStop,{self.robot_id},;")
         finally:
             self._servo_started = False
+            self._servo_mode = None
 
     def disconnect(self) -> None:
         self._servo_started = False
+        self._servo_mode = None
         self._connected = False
         self.client.close()

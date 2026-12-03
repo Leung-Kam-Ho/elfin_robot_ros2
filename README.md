@@ -32,8 +32,10 @@ Open <http://127.0.0.1:8080/>. The app binds to localhost. Click **Connect
 (read-only)** to read robot state and start the camera captures; the wrist and
 top/scene previews are shown above the joint controls. Physical Robotiq commands
 have a separate opt-in, `ELFIN_SERVO_ALLOW_GRIPPER=true`, and are disabled by
-default. Each action dispatches six joint targets first and then a changed
-gripper target. See the bridge README for action units, safety behavior, and
+default. Joint ServoJ actions dispatch six joint targets first and then a
+changed gripper target. The UI offers manual joint ServoJ and Cartesian ServoP modes;
+recording and SmolVLA data remain joint-space. See the bridge README for action
+units, safety behavior, and
 configuration. Do not enable or move the arm or gripper unless you are at the
 robot with the workcell checked and physical E-stop within reach.
 
@@ -66,6 +68,27 @@ The host keyboard teleop is `uv run python scripts/teleop_keyboard.py`; the
 15 Hz health check is `uv run python scripts/check_15hz_loop.py --seconds 10`.
 Pilot LeRobot record/replay commands, key bindings, action units, and camera
 feature names are in [elfin5_vla_bridge/README.md](elfin5_vla_bridge/README.md).
+
+### Quick SOP
+
+1. Confirm this login has camera access: `id -nG` should include `video`, and
+   `/dev/video0` plus `/dev/video2` should be readable/writable.
+2. Set `ELFIN_TCP_ROBOT_IP`, `ELFIN_SERVO_HZ=15`, and the desired motion/gripper
+   gates in the repository `.env`. The bridge loads `.env` itself; shell exports
+   override it.
+3. For web/UI commissioning, start only this direct-TCP controller client:
+   `uv sync && uv run python -m elfin5_vla_bridge.web_test.server`. Open
+   <http://127.0.0.1:8080/>, click **Connect (read-only)**, and verify both
+   previews/statuses before enabling anything. Enable servos at the pendant,
+   verify the workcell/E-stop, select joint ServoJ or manual Cartesian ServoP,
+   then confirm and enable the selected stream in the UI.
+4. For a LeRobot pilot, stop the web server first so there is only one arm
+   controller client. Run the 15 FPS `lerobot-record` command in the bridge
+   SOP, then replay the saved episode with `scripts/replay_episode.py`.
+
+Do not run the web bridge, LeRobot recorder, MoveIt, or another arm-commanding
+client concurrently against the same controller. Use the physical E-stop for
+emergencies; software stop is not safety-rated.
 
 ---
 

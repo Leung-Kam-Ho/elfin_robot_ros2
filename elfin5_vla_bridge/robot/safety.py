@@ -19,6 +19,10 @@ JOINT_LIMITS_DEG = (
     (-180.0, 180.0),
 )
 GRIPPER_LIMITS_MM = (0.0, 140.0)
+DEFAULT_CARTESIAN_STEP_MM = 1.0
+DEFAULT_CARTESIAN_ROTATION_STEP_DEG = 1.0
+DEFAULT_CARTESIAN_OFFSET_MM = 50.0
+DEFAULT_CARTESIAN_ROTATION_OFFSET_DEG = 15.0
 
 
 class SafetyError(ValueError):
@@ -47,12 +51,18 @@ class SafetyController:
         self.max_joint_step_deg = float(max_joint_step_deg)
         self.watchdog_sec = float(watchdog_sec)
         self._commanded: list[float] | None = None
+        self._cartesian_commanded: list[float] | None = None
+        self._cartesian_anchor: list[float] | None = None
         self._last_action_time: float | None = None
         self.estop_latched = False
 
     @property
     def commanded_action(self) -> list[float] | None:
         return None if self._commanded is None else list(self._commanded)
+
+    @property
+    def commanded_cartesian_action(self) -> list[float] | None:
+        return None if self._cartesian_commanded is None else list(self._cartesian_commanded)
 
     def initialize(self, measured_joint_deg: Sequence[float]) -> list[float]:
         joints = self._finite_values(measured_joint_deg, 6, "measured joints")
@@ -62,6 +72,19 @@ class SafetyController:
         self._commanded = joints + [0.0]
         self._last_action_time = time.monotonic()
         return list(self._commanded)
+
+    def initialize_cartesian(
+        self, measured_pose: Sequence[float], gripper_mm: float = 0.0
+    ) -> list[float]:
+        """Set a local Cartesian safety anchor from controller TCP pose (mm/deg)."""
+        pose = self._finite_values(measured_pose, 6, "measured Cartesian pose")
+        action = pose + [float(gripper_mm)]
+        self._cartesian_anchor = None
+        action = self.validate_cartesian_target(action, require_anchor=False)
+        self._cartesian_anchor = list(pose)
+        self._cartesian_commanded = list(action)
+        self._last_action_time = time.monotonic()
+        return list(action)
 
     def validate_target(self, action: Sequence[float]) -> list[float]:
         values = self._finite_values(action, 7, "action")
@@ -83,6 +106,15 @@ class SafetyController:
         self._last_action_time = time.monotonic()
         return target
 
+    def note_cartesian_action(self, action: Sequence[float]) -> list[float]:
+        if self.estop_latched:
+            raise SafetyError("Software stop is latched; reset it before streaming")
+        target = self.validate_cartesian_target(action)
+        if self._cartesian_commanded is None:
+            raise SafetyError("Safety controller has no Cartesian starting pose")
+        self._last_action_time = time.monotonic()
+        return target
+
     def step_toward(self, target: Sequence[float]) -> list[float]:
         if self.estop_latched:
             raise SafetyError("Software stop is latched")
@@ -100,6 +132,51 @@ class SafetyController:
             delta = max(-max_step, min(max_step, requested - current))
             result.append(current + delta)
         self._commanded = result
+        return list(result)
+
+    def validate_cartesian_target(
+        self, action: Sequence[float], require_anchor: bool = True
+    ) -> list[float]:
+        values = self._finite_values(action, 7, "Cartesian action")
+        if require_anchor and self._cartesian_anchor is None:
+            raise SafetyError("Cartesian safety has not been anchored to a measured pose")
+        if self._cartesian_anchor is not None:
+            for index in range(3):
+                anchor = self._cartesian_anchor[index]
+                if abs(values[index] - anchor) > DEFAULT_CARTESIAN_OFFSET_MM:
+                    raise SafetyError(
+                        f"Cartesian axis {index} exceeds the local "
+                        f"+/-{DEFAULT_CARTESIAN_OFFSET_MM:g} mm safety envelope"
+                    )
+            for index in range(3, 6):
+                anchor = self._cartesian_anchor[index]
+                if abs(values[index] - anchor) > DEFAULT_CARTESIAN_ROTATION_OFFSET_DEG:
+                    raise SafetyError(
+                        "Cartesian orientation exceeds the local +/-"
+                        f"{DEFAULT_CARTESIAN_ROTATION_OFFSET_DEG:g} degree safety envelope"
+                    )
+        if not GRIPPER_LIMITS_MM[0] <= values[6] <= GRIPPER_LIMITS_MM[1]:
+            raise SafetyError("Gripper target must be in the range 0..140 mm")
+        return values
+
+    def step_cartesian_toward(self, target: Sequence[float]) -> list[float]:
+        if self.estop_latched:
+            raise SafetyError("Software stop is latched")
+        target = self.validate_cartesian_target(target)
+        if self._cartesian_commanded is None:
+            raise SafetyError("Safety controller has no Cartesian starting pose")
+        result = []
+        for index, (current, requested) in enumerate(zip(self._cartesian_commanded, target)):
+            if index < 3:
+                max_step = DEFAULT_CARTESIAN_STEP_MM
+            elif index < 6:
+                max_step = DEFAULT_CARTESIAN_ROTATION_STEP_DEG
+            else:
+                result.append(requested)
+                continue
+            delta = max(-max_step, min(max_step, requested - current))
+            result.append(current + delta)
+        self._cartesian_commanded = result
         return list(result)
 
     def watchdog_expired(self, now: float | None = None) -> bool:

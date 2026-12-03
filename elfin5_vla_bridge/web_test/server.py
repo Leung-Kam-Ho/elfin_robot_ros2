@@ -46,6 +46,8 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
     )
     app.state.robot = driver
     app.state.websocket_active = False
+    app.state.gripper_control_enabled = False
+    app.state.gripper_command_active = False
     app.state.last_telemetry_at = 0.0
 
     @app.get("/")
@@ -60,17 +62,30 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
         return {
             "connected": driver.connected,
             "streaming": driver.streaming,
+            "stream_mode": driver.stream_mode,
             "motion_allowed": driver.motion_allowed,
             "estop_latched": driver.safety.estop_latched,
             "stream_hz": driver.stream_hz,
             "joint_units": "degrees",
             "gripper_command_units": "millimetres (0=closed, 140=fully open)",
             "gripper_feedback": "normalized position [0, 1]",
+            "gripper_control_enabled": app.state.gripper_control_enabled,
+            "gripper_command_active": app.state.gripper_command_active,
+            "cartesian_units": "X/Y/Z millimetres, RX/RY/RZ controller degrees",
             "joint_limits_deg": JOINT_LIMITS_DEG,
             "action_semantics": "absolute target [j1..j6 degrees, gripper millimetres 0..140]",
             "cameras": driver.get_camera_status(),
             "gripper": driver.get_gripper_status(),
         }
+
+    @app.get("/api/cartesian-state")
+    async def cartesian_state() -> dict[str, Any]:
+        if not driver.connected:
+            raise HTTPException(status_code=409, detail="Connect to the robot first")
+        try:
+            return {"pose_mm_deg": await run_in_threadpool(driver.get_cartesian_pose)}
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     @app.get("/camera/{name}.mjpeg")
     async def camera_stream(name: str) -> StreamingResponse:
@@ -86,10 +101,12 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
     async def connect() -> dict[str, Any]:
         try:
             observation = await run_in_threadpool(driver.connect)
+            app.state.gripper_control_enabled = False
             return {
                 "connected": True,
                 "joints_deg": [observation[name] for name in JOINT_NAMES],
                 "gripper_target_mm": observation["gripper_pos_mm"],
+                "cartesian_pose_mm_deg": await run_in_threadpool(driver.get_cartesian_pose),
                 "cameras": driver.get_camera_status(),
             }
         except Exception as exc:
@@ -109,16 +126,86 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
             )
         if not driver.connected:
             raise HTTPException(status_code=409, detail="Connect and read state first")
+        if app.state.gripper_control_enabled:
+            raise HTTPException(
+                status_code=409,
+                detail="Disable gripper-only mode before starting an arm stream",
+            )
         if not app.state.websocket_active:
             raise HTTPException(
                 status_code=409,
                 detail="Open the local control WebSocket before enabling streaming",
-            )
+        )
         try:
-            await run_in_threadpool(driver.start_streaming)
-            return {"streaming": True, "rate_hz": driver.stream_hz}
+            mode = payload.get("mode", "joint")
+            if mode not in ("joint", "cartesian"):
+                raise ValueError("mode must be 'joint' or 'cartesian'")
+            await run_in_threadpool(driver.start_streaming, mode)
+            return {"streaming": True, "stream_mode": mode, "rate_hz": driver.stream_hz}
         except Exception as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/gripper/enable")
+    async def enable_gripper(payload: dict[str, Any]) -> dict[str, Any]:
+        if payload.get("confirm_safety") is not True:
+            raise HTTPException(
+                status_code=400,
+                detail="Confirm the gripper area is clear first",
+            )
+        if not driver.connected:
+            raise HTTPException(status_code=409, detail="Connect to the robot first")
+        if driver.streaming:
+            raise HTTPException(status_code=409, detail="Stop the bridge arm stream first")
+        if not driver.gripper.hardware_enabled:
+            raise HTTPException(
+                status_code=403,
+                detail="Physical gripper control is disabled; set ELFIN_SERVO_ALLOW_GRIPPER=true",
+            )
+        if app.state.gripper_command_active:
+            raise HTTPException(status_code=409, detail="Gripper command is still active")
+        try:
+            await run_in_threadpool(driver.check_gripper_ready, True)
+        except Exception as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        app.state.gripper_control_enabled = True
+        return {"gripper_control_enabled": True}
+
+    @app.post("/api/gripper/disable")
+    async def disable_gripper() -> dict[str, Any]:
+        if app.state.gripper_command_active:
+            raise HTTPException(status_code=409, detail="Wait for the current gripper move to finish")
+        app.state.gripper_control_enabled = False
+        return {"gripper_control_enabled": False}
+
+    @app.post("/api/gripper")
+    async def command_gripper(payload: dict[str, Any]) -> dict[str, Any]:
+        if not driver.connected:
+            raise HTTPException(status_code=409, detail="Connect to the robot first")
+        if driver.streaming:
+            raise HTTPException(
+                status_code=409,
+                detail="Arm ServoJ/ServoP is streaming; use its full 7-D action instead",
+            )
+        if not app.state.gripper_control_enabled:
+            raise HTTPException(status_code=403, detail="Enable gripper-only control first")
+        if app.state.gripper_command_active:
+            raise HTTPException(status_code=409, detail="Gripper command is already active")
+        app.state.gripper_command_active = True
+        try:
+            status = await run_in_threadpool(
+                driver.command_gripper_position_mm,
+                payload.get("position_mm"),
+                False,
+            )
+            return status
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        finally:
+            app.state.gripper_command_active = False
 
     @app.post("/api/stop")
     async def stop() -> dict[str, Any]:
@@ -202,28 +289,47 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
                     if message.get("type") == "action":
                         if not driver.streaming:
                             raise SafetyError("Enable ServoJ streaming before sending targets")
-                        await run_in_threadpool(
-                            driver.send_action, message.get("action", [])
+                        mode = message.get("mode", "joint")
+                        if mode != driver.stream_mode:
+                            raise SafetyError(
+                                f"Action mode {mode!r} does not match active {driver.stream_mode!r} stream"
+                            )
+                        send = (
+                            driver.send_cartesian_action
+                            if mode == "cartesian"
+                            else driver.send_action
                         )
+                        await run_in_threadpool(send, message.get("action", []))
                         action_dispatched = True
 
                 if driver.streaming and not action_dispatched:
                     await run_in_threadpool(driver.stream_tick)
 
-                # Poll actual joints at 5 Hz while the command stream runs. The
+                # Poll telemetry at the shared 15 Hz rate. The
                 # transport serializes each TCP request; this is intentionally
                 # a test interface, not a hard-real-time servo controller.
-                if driver.connected and time.monotonic() - last_read >= period:
+                if (
+                    driver.connected
+                    and not app.state.gripper_command_active
+                    and time.monotonic() - last_read >= period
+                ):
                     observation = await run_in_threadpool(driver.get_telemetry)
                     last_read = time.monotonic()
                     telemetry = {
                         "type": "telemetry",
                         "observation": observation,
+                        "cartesian_pose_mm_deg": (
+                            await run_in_threadpool(driver.get_cartesian_pose)
+                            if driver.stream_mode == "cartesian"
+                            else None
+                        ),
                         "cameras": driver.get_camera_status(),
                         "gripper": driver.get_gripper_status(),
+                        "gripper_control_enabled": app.state.gripper_control_enabled,
+                        "gripper_command_active": app.state.gripper_command_active,
                         "streaming": driver.streaming,
                         "estop_latched": driver.safety.estop_latched,
-                        "commanded_action": driver.safety.commanded_action,
+                        "commanded_action": driver.commanded_action,
                     }
                     await websocket.send_json(telemetry)
                 remaining = period - (time.monotonic() - started)

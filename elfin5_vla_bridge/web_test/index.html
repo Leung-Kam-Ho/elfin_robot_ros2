@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Elfin5 ServoJ test</title>
+  <title>Elfin5 joint/Cartesian teleop</title>
   <style>
     :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #10151b; color: #e8edf2; }
     body { max-width: 1050px; margin: 0 auto; padding: 24px; }
@@ -38,8 +38,8 @@
   </style>
 </head>
 <body>
-  <h1>Elfin5 joint-space streaming</h1>
-  <div class="subtle">Local ServoJ test client · six joint angles + gripper target</div>
+  <h1>Elfin5 teleoperation</h1>
+  <div class="subtle">Local 15 Hz joint ServoJ and Cartesian ServoP control</div>
   <div class="banner"><strong>Physical safety:</strong> Confirm the workcell is clear and the pendant/physical E-stop is immediately reachable. The red button is a software stop request, not a certified emergency stop. TCP/Python is not hard real-time. Never test unattended.</div>
   <div class="status">
     <span class="pill" id="connection">Disconnected</span>
@@ -50,12 +50,21 @@
   </div>
   <div class="controls">
     <button id="connect">Connect (read-only)</button>
+    <label>Control space
+      <select id="control-mode" disabled>
+        <option value="joint">Joint space · ServoJ</option>
+        <option value="cartesian">Cartesian · ServoP</option>
+      </select>
+    </label>
     <label class="confirm"><input id="confirm" type="checkbox"> Workcell clear; physical E-stop checked</label>
     <button id="enable" disabled>Enable ServoJ hold/stream</button>
+    <label class="confirm"><input id="confirm-gripper" type="checkbox"> Gripper area clear</label>
+    <button id="enable-gripper" disabled>Enable gripper-only control</button>
+    <button id="disable-gripper" class="reset" disabled>Disable gripper-only control</button>
     <button id="stop" class="stop">SOFTWARE STOP</button>
     <button id="reset" class="reset">Reset software stop</button>
   </div>
-  <p class="fineprint">Keyboard jogs: <code>1/a</code> J1, <code>2/s</code> J2, <code>3/d</code> J3, <code>4/f</code> J4, <code>5/g</code> J5, <code>6/h</code> J6; <code>[</code>/<code>]</code> gripper −/+5 mm; <code>0</code> hold measured pose; <code>Space</code> software stop. Focus a slider to use its native keys instead.</p>
+  <p class="fineprint">Joint keyboard jogs: <code>1/a</code> J1…J6; Cartesian mode uses the same keys for X/Y/Z/RX/RY/RZ (mm/degrees). <code>[</code>/<code>]</code> gripper −/+5 mm; <code>0</code> hold measured pose; <code>Space</code> software stop. Cartesian jogs are anchored to the pose at ServoP start with local safety bounds. Focus a slider to use native slider keys instead.</p>
   <p id="message" role="status"></p>
   <div class="camera-grid">
     <figure class="camera">
@@ -69,51 +78,120 @@
   </div>
   <section class="action-card" aria-live="polite">
     <div class="action-heading">
-      <strong>VLA action input · slider stand-in</strong>
-      <span>Absolute target · joints ° · gripper mm</span>
+      <strong id="action-heading-title">VLA action input · slider stand-in</strong>
+      <span id="action-heading-units">Absolute target · joints ° · gripper mm</span>
     </div>
     <div class="action-values" id="action-values"></div>
     <code id="action-vector">[0, 0, 0, 0, 0, 0, 0]</code>
   </section>
   <div class="grid" id="sliders"></div>
-  <p class="fineprint">Each action is <code>[j1, j2, j3, j4, j5, j6, gripper_position_mm]</code>, with absolute joint targets in degrees and gripper target in millimetres (0 closed, 140 open). Every 15 Hz stream tick sends joints first, then a changed gripper target. Fake feedback is normalized to 0.0–1.0 and updates immediately after command acceptance; it is not sensor feedback. Camera previews and observations are RGB at a 15 FPS target. Closing this control session triggers a latched software stop.</p>
+  <p class="fineprint">Joint mode sends <code>[j1..j6 degrees, gripper_position_mm]</code> through ServoJ. Cartesian mode sends <code>[x,y,z mm, rx,ry,rz controller degrees, gripper_position_mm]</code> through ServoP. Cartesian targets are bounded around the measured start pose and per-tick clamped. LeRobot recording remains joint-space with raw degrees/mm. Fake gripper feedback is normalized to 0.0–1.0; it is not sensor feedback. Cameras are 640x480 RGB at a 15 FPS target. Closing this control session triggers a latched software stop.</p>
   <script>
-    const limits = [[-180,180],[-134.6,134.6],[-149.5,149.5],[-180,180],[-146.7,146.7],[-180,180],[0,140]];
-    const names = ['j1','j2','j3','j4','j5','j6','gripper'];
-    const target = Array(7).fill(0);
-    const measured = Array(7).fill(0);
+    const jointNames = ['j1','j2','j3','j4','j5','j6','gripper_pos_mm'];
+    const cartesianNames = ['x_mm','y_mm','z_mm','rx_deg','ry_deg','rz_deg','gripper_pos_mm'];
+    const jointBounds = [[-180,180],[-134.6,134.6],[-149.5,149.5],[-180,180],[-146.7,146.7],[-180,180],[0,140]];
+    let cartesianBounds = Array(6).fill(null).map(() => [0,0]).concat([[0,140]]);
+    const jointTarget = Array(7).fill(0);
+    let cartesianTarget = Array(7).fill(0);
+    let cartesianInitialized = false;
+    let cartesianHome = Array(6).fill(0);
+    const measuredJoint = Array(7).fill(0);
+    let measuredCartesian = Array(6).fill(0);
+    let controlMode = 'joint';
+    let names = jointNames;
+    let limits = jointBounds;
+    let target = jointTarget;
     const sliders = document.getElementById('sliders');
     let ws = null, connected = false, streaming = false, motionAllowed = false, socketReady = false, stopLatched = false;
+    let gripperHardwareEnabled = false, gripperControlEnabled = false, gripperCommandActive = false;
+    let gripperTargetPending = false;
     const inputs = [];
+    const cards = [];
+    function unitFor(index) {
+      if (index === 6) return 'mm';
+      if (controlMode === 'joint') return '°';
+      return index < 3 ? 'mm' : '°';
+    }
+    function renderCurrent(index) {
+      const current = controlMode === 'joint' ? measuredJoint[index] : measuredCartesian[index];
+      const text = index === 6
+        ? `Fake normalized feedback: ${Number(measuredJoint[index] || 0).toFixed(2)}`
+        : (current === undefined ? '—' : `${Number(current).toFixed(2)} ${unitFor(index)}`);
+      document.getElementById(`current-${index}`).textContent = text;
+    }
     function renderAction() {
       const values = document.getElementById('action-values');
       values.replaceChildren();
+      document.getElementById('action-heading-title').textContent = controlMode === 'joint' ? 'VLA action input · slider stand-in' : 'Cartesian teleop target · ServoP';
+      document.getElementById('action-heading-units').textContent = controlMode === 'joint' ? 'Absolute target · joints ° · gripper mm' : 'Absolute TCP target · XYZ mm · RX/RY/RZ ° · gripper mm';
       names.forEach((name, i) => {
-        const unit = i === 6 ? 'mm' : '°';
+        const unit = unitFor(i);
         const item = document.createElement('div'); item.className = 'action-value';
         item.innerHTML = `<span>${name} · ${unit}</span><strong>${Number(target[i]).toFixed(i === 6 ? 1 : 2)}</strong>`;
         values.append(item);
       });
       document.getElementById('action-vector').textContent = JSON.stringify(target.map(Number));
     }
+    function applyMode(mode, pose) {
+      if (mode === 'cartesian') {
+        if (pose) {
+          measuredCartesian = pose.slice(0, 6).map(Number);
+          cartesianHome = [...measuredCartesian];
+          if (!cartesianInitialized) {
+            cartesianTarget.splice(0, 6, ...measuredCartesian);
+            cartesianInitialized = true;
+          }
+        }
+        cartesianTarget[6] = controlMode === 'joint' ? jointTarget[6] : cartesianTarget[6];
+        for (let i = 0; i < 3; i++) cartesianBounds[i] = [cartesianHome[i] - 50, cartesianHome[i] + 50];
+        for (let i = 3; i < 6; i++) cartesianBounds[i] = [cartesianHome[i] - 15, cartesianHome[i] + 15];
+        for (let i = 0; i < 6; i++) cartesianTarget[i] = Math.max(cartesianBounds[i][0], Math.min(cartesianBounds[i][1], cartesianTarget[i]));
+        names = cartesianNames; limits = cartesianBounds; target = cartesianTarget;
+      } else {
+        jointTarget[6] = controlMode === 'cartesian' ? cartesianTarget[6] : jointTarget[6];
+        names = jointNames; limits = jointBounds; target = jointTarget;
+      }
+      controlMode = mode;
+      document.getElementById('control-mode').value = mode;
+      document.getElementById('enable').textContent = `Enable ${mode === 'joint' ? 'ServoJ' : 'ServoP'} hold/stream`;
+      document.getElementById('control-mode').disabled = !connected || streaming;
+      cards.forEach((card, i) => {
+        const unit = unitFor(i);
+        card.querySelector('.joint-name').textContent = i === 6 ? 'gripper position target' : names[i];
+        inputs[i].min = limits[i][0]; inputs[i].max = limits[i][1];
+        inputs[i].step = i === 6 ? 1 : (mode === 'joint' ? 0.1 : (i < 3 ? 1 : 0.5));
+        inputs[i].value = target[i];
+        document.getElementById(`target-${i}`).textContent = `${target[i].toFixed(1)} ${unit}`;
+        renderCurrent(i);
+      });
+      renderAction();
+    }
     names.forEach((name, i) => {
-      const card = document.createElement('section'); card.className = 'joint';
-      const unit = i === 6 ? 'mm' : '°';
+      const card = document.createElement('section'); card.className = 'joint'; cards.push(card);
+      const unit = unitFor(i);
       const current = i === 6 ? 'Fake normalized feedback: 0.00' : `— ${unit}`;
       const step = i === 6 ? '1' : '0.1';
       const display = `0 ${unit}`;
-      card.innerHTML = `<header><span>${i === 6 ? 'gripper position target' : name}</span><span id="current-${i}">${current}</span></header><input aria-label="${name} target" type="range" min="${limits[i][0]}" max="${limits[i][1]}" step="${step}" value="0"><div class="reading"><span>target</span><span id="target-${i}">${display}</span></div>`;
+      card.innerHTML = `<header><span class="joint-name">${i === 6 ? 'gripper position target' : name}</span><span id="current-${i}">${current}</span></header><input aria-label="${name} target" type="range" min="${limits[i][0]}" max="${limits[i][1]}" step="${step}" value="0"><div class="reading"><span>target</span><span id="target-${i}">${display}</span></div>`;
       const input = card.querySelector('input'); inputs.push(input);
       input.addEventListener('input', () => {
         target[i] = Number(input.value);
-        document.getElementById(`target-${i}`).textContent = `${target[i].toFixed(1)} ${unit}`;
+        (controlMode === 'joint' ? jointTarget : cartesianTarget)[i] = target[i];
+        document.getElementById(`target-${i}`).textContent = `${target[i].toFixed(1)} ${unitFor(i)}`;
         renderAction();
       });
-      if (i === 6) input.addEventListener('change', () => {
-        msg(streaming
-          ? `Gripper target ${target[6]} mm will go in the next 15 Hz action vector.`
-          : `Gripper target ${target[6]} mm staged. Enable the 15 Hz action stream to send it.`);
-      });
+      if (i === 6) {
+        input.addEventListener('input', () => {
+          if (!streaming && gripperControlEnabled) gripperTargetPending = true;
+        });
+        input.addEventListener('change', () => {
+          msg(streaming
+            ? `Gripper target ${target[6]} mm will go in the next 15 Hz action vector.`
+            : (gripperControlEnabled
+              ? `Sending latest gripper target ${target[6]} mm at 15 Hz; arm stream stays off.`
+              : 'Enable gripper-only control first, with the arm stream stopped.'));
+        });
+      }
       sliders.append(card);
     });
     renderAction();
@@ -122,22 +200,82 @@
       const response = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body || {})});
       const data = await response.json(); if (!response.ok) throw new Error(data.detail || response.statusText); return data;
     };
+    function updateGripperControls(status) {
+      const gripper = status.gripper || {};
+      gripperHardwareEnabled = Boolean(gripper.hardware_enabled);
+      gripperControlEnabled = Boolean(status.gripper_control_enabled);
+      gripperCommandActive = Boolean(status.gripper_command_active);
+      document.getElementById('gripper-mode').textContent = gripper.last_error
+        ? `Gripper error: ${gripper.last_error}`
+        : (gripperCommandActive ? 'Sending Robotiq target…'
+          : (gripperControlEnabled ? 'Gripper-only mode · arm stream off'
+            : (gripperHardwareEnabled ? 'TCP available · enable gripper-only mode' : 'Gripper: fake only (set ELFIN_SERVO_ALLOW_GRIPPER=true)')));
+      document.getElementById('enable-gripper').disabled = !connected || !gripperHardwareEnabled || streaming || gripperControlEnabled || gripperCommandActive;
+      document.getElementById('disable-gripper').disabled = !gripperControlEnabled || gripperCommandActive;
+      inputs[6].disabled = !streaming && !gripperControlEnabled;
+      document.getElementById('enable').disabled = !connected || !motionAllowed || !socketReady || streaming || stopLatched || gripperControlEnabled;
+    }
+    document.getElementById('control-mode').onchange = async event => {
+      if (streaming) { event.target.value = controlMode; msg('Stop Servo streaming before changing control space.'); return; }
+      const requestedMode = event.target.value;
+      try {
+        if (requestedMode === 'cartesian') {
+          const response = await fetch('/api/cartesian-state');
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.detail || response.statusText);
+          applyMode('cartesian', result.pose_mm_deg);
+        } else {
+          applyMode('joint');
+        }
+        msg(requestedMode === 'cartesian'
+          ? 'Cartesian ServoP selected: XYZ in mm, RX/RY/RZ in controller degrees.'
+          : 'Joint ServoJ selected: j1..j6 in degrees.');
+      } catch (e) {
+        event.target.value = controlMode;
+        msg(`Could not select ${requestedMode} mode: ${e.message}`);
+      }
+    };
+    document.getElementById('enable-gripper').onclick = async () => {
+      if (!document.getElementById('confirm-gripper').checked) {
+        msg('Confirm the gripper work area is clear first.'); return;
+      }
+      try {
+        await request('/api/gripper/enable', {confirm_safety:true});
+        await refreshStatus();
+        msg('Gripper-only control enabled. The app will not command arm joints in this mode.');
+      } catch (e) { msg(e.message); }
+    };
+    document.getElementById('disable-gripper').onclick = async () => {
+      try { await request('/api/gripper/disable'); await refreshStatus(); msg('Gripper-only control disabled.'); }
+      catch (e) { msg(e.message); }
+    };
     async function refreshStatus() {
       const s = await (await fetch('/api/status')).json();
       connected = s.connected; streaming = s.streaming; motionAllowed = s.motion_allowed;
       stopLatched = s.estop_latched;
-      document.getElementById('connection').textContent = connected ? (streaming ? 'Connected · ServoJ streaming' : 'Connected · read-only') : 'Disconnected';
+      if (streaming && s.stream_mode && s.stream_mode !== controlMode) {
+        controlMode = s.stream_mode;
+        names = controlMode === 'joint' ? jointNames : cartesianNames;
+        target = controlMode === 'joint' ? jointTarget : cartesianTarget;
+        limits = controlMode === 'joint' ? jointBounds : cartesianBounds;
+        renderAction();
+      }
+      document.getElementById('control-mode').disabled = !connected || streaming;
+      document.getElementById('connection').textContent = connected
+        ? (streaming
+          ? `Connected · Servo${s.stream_mode === 'cartesian' ? 'P' : 'J'} streaming`
+          : (gripperControlEnabled ? 'Connected · gripper-only control' : 'Connected · read-only'))
+        : 'Disconnected';
       document.getElementById('motion').textContent = s.estop_latched ? 'Software stop latched' : (motionAllowed ? 'Motion configured · confirmation required' : 'Motion disabled by server config');
-      const gripper = s.gripper || {};
-      document.getElementById('gripper-mode').textContent = gripper.last_error ? `Gripper error: ${gripper.last_error}` : (gripper.hardware_enabled ? 'Gripper: TCP enabled' : 'Gripper: fake only (set ELFIN_SERVO_ALLOW_GRIPPER=true)');
+      updateGripperControls(s);
       document.getElementById('rate').textContent = s.stream_hz;
       document.getElementById('connect').disabled = connected;
-      document.getElementById('enable').disabled = !connected || !motionAllowed || !socketReady || streaming || stopLatched;
     }
     function setTarget(index, value) {
       target[index] = Math.max(limits[index][0], Math.min(limits[index][1], value));
+      (controlMode === 'joint' ? jointTarget : cartesianTarget)[index] = target[index];
       inputs[index].value = target[index];
-      const unit = index === 6 ? 'mm' : '°';
+      const unit = unitFor(index);
       document.getElementById(`target-${index}`).textContent = `${target[index].toFixed(1)} ${unit}`;
       renderAction();
     }
@@ -154,13 +292,16 @@
       if (jogs[key]) {
         event.preventDefault();
         const [index, direction] = jogs[key];
-        setTarget(index, target[index] + direction * 1.0);
+        const step = controlMode === 'joint' ? 1.0 : (index < 3 ? 2.0 : 1.0);
+        setTarget(index, target[index] + direction * step);
       } else if (key === '[' || key === ']') {
         event.preventDefault();
         setTarget(6, target[6] + (key === '[' ? -5 : 5));
       } else if (key === '0' && connected) {
         event.preventDefault();
-        measured.forEach((value, index) => setTarget(index, value));
+        const measuredPose = controlMode === 'joint' ? measuredJoint : measuredCartesian;
+        measuredPose.forEach((value, index) => setTarget(index, value));
+        setTarget(6, measuredJoint[6]);
         msg('Targets set to latest measured pose.');
       }
     });
@@ -168,15 +309,20 @@
       msg('Connecting and reading state; no motion command is sent…');
       try {
         const result = await request('/api/connect');
-        result.joints_deg.forEach((v, i) => { measured[i] = v; setTarget(i, v); });
-        measured[6] = result.gripper_target_mm;
+        result.joints_deg.forEach((v, i) => { measuredJoint[i] = v; setTarget(i, v); });
+        measuredJoint[6] = result.gripper_target_mm;
         setTarget(6, result.gripper_target_mm);
+        measuredCartesian = result.cartesian_pose_mm_deg.map(Number);
+        cartesianHome = [...measuredCartesian];
+        cartesianTarget = [...measuredCartesian, result.gripper_target_mm];
+        cartesianInitialized = true;
+        renderAction();
         await refreshStatus(); startSocket(); msg('Connected. Robot remains read-only until explicitly enabled.');
       } catch (e) { msg(e.message); }
     };
     document.getElementById('enable').onclick = async () => {
       if (!document.getElementById('confirm').checked) { msg('Check the physical safety confirmation first.'); return; }
-      try { await request('/api/enable', {confirm_safety:true}); streaming = true; await refreshStatus(); msg('ServoJ stream enabled. Targets are absolute joint angles.'); }
+      try { await request('/api/enable', {confirm_safety:true, mode:controlMode}); streaming = true; await refreshStatus(); msg(`${controlMode === 'joint' ? 'ServoJ' : 'ServoP'} stream enabled.`); }
       catch (e) { msg(e.message); }
     };
     document.getElementById('stop').onclick = async () => {
@@ -195,26 +341,67 @@
       ws.onmessage = event => {
         const data = JSON.parse(event.data);
         if (data.type === 'telemetry') {
-          data.observation.joints_deg.forEach((v, i) => { measured[i] = v; document.getElementById(`current-${i}`).textContent = `${v.toFixed(2)} °`; });
+          data.observation.joints_deg.forEach((v, i) => { measuredJoint[i] = v; if (controlMode === 'joint') document.getElementById(`current-${i}`).textContent = `${v.toFixed(2)} °`; });
+          if (Array.isArray(data.cartesian_pose_mm_deg)) {
+            measuredCartesian = data.cartesian_pose_mm_deg.map(Number);
+            if (controlMode === 'cartesian') {
+              measuredCartesian.forEach((v, i) => {
+                document.getElementById(`current-${i}`).textContent = `${v.toFixed(2)} ${unitFor(i)}`;
+              });
+            }
+          }
           const gripper = Number(data.observation.gripper_state[0]);
-          measured[6] = data.observation.gripper_target_mm[0];
+          measuredJoint[6] = data.observation.gripper_target_mm[0];
           document.getElementById('current-6').textContent = `Fake normalized feedback: ${gripper.toFixed(2)}`;
           Object.entries(data.cameras || {}).forEach(([name, camera]) => {
             const label = camera.last_error ? `Unavailable: ${camera.last_error}` : (camera.frames ? `${camera.frames} frames · ${camera.last_frame_age_sec}s old` : 'Waiting for first frame');
             document.getElementById(`status-${name}`).textContent = label;
           });
-          const gripperStatus = data.gripper || {};
-          document.getElementById('gripper-mode').textContent = gripperStatus.last_error ? `Gripper error: ${gripperStatus.last_error}` : (gripperStatus.hardware_enabled ? 'Gripper: TCP enabled' : 'Gripper: fake only (set ELFIN_SERVO_ALLOW_GRIPPER=true)');
-          streaming = data.streaming; document.getElementById('motion').textContent = data.estop_latched ? 'Software stop latched' : (streaming ? 'ServoJ streaming' : (motionAllowed ? 'Motion configured' : 'Motion disabled by server config'));
+          streaming = data.streaming;
+          updateGripperControls({
+            gripper: data.gripper,
+            gripper_control_enabled: data.gripper_control_enabled,
+            gripper_command_active: data.gripper_command_active,
+          });
+          document.getElementById('connection').textContent = streaming
+            ? `Connected · Servo${controlMode === 'cartesian' ? 'P' : 'J'} streaming`
+            : (gripperControlEnabled ? 'Connected · gripper-only control' : 'Connected · read-only');
+          document.getElementById('motion').textContent = data.estop_latched ? 'Software stop latched' : (streaming ? `Servo${controlMode === 'cartesian' ? 'P' : 'J'} streaming` : (motionAllowed ? 'Motion configured' : 'Motion disabled by server config'));
           stopLatched = data.estop_latched;
-          document.getElementById('enable').disabled = !connected || !motionAllowed || !socketReady || streaming || stopLatched;
+          document.getElementById('control-mode').disabled = !connected || streaming;
         } else if (data.type === 'error') { msg(data.message); streaming = false; refreshStatus(); }
       };
       ws.onclose = () => { socketReady = false; streaming = false; refreshStatus(); };
       ws.onerror = () => msg('WebSocket connection error');
     }
-    // Keep an absolute target alive at the shared 15 Hz control/recording rate.
-    setInterval(() => { if (ws && ws.readyState === WebSocket.OPEN && streaming) ws.send(JSON.stringify({type:'action', action:target})); }, 1000 / 15);
+    async function sendPendingGripperTarget() {
+      if (!gripperTargetPending || gripperCommandActive || !connected || streaming || !gripperControlEnabled) return;
+      gripperTargetPending = false;
+      const commandTarget = target[6];
+      gripperCommandActive = true;
+      updateGripperControls({
+        gripper: {hardware_enabled:gripperHardwareEnabled},
+        gripper_control_enabled:true,
+        gripper_command_active:true,
+      });
+      try {
+        const result = await request('/api/gripper', {position_mm:commandTarget});
+        document.getElementById('current-6').textContent = `Fake normalized feedback: ${Number(result.fake_feedback_normalized).toFixed(2)}`;
+      } catch (e) {
+        msg(`Gripper command failed: ${e.message}`);
+      } finally {
+        gripperCommandActive = false;
+        await refreshStatus();
+      }
+    }
+    // Arm actions and gripper-only slider updates share the 15 Hz cadence.
+    setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN && streaming) {
+        ws.send(JSON.stringify({type:'action', mode:controlMode, action:target}));
+      } else {
+        void sendPendingGripperTarget();
+      }
+    }, 1000 / 15);
     refreshStatus().catch(e => msg(e.message));
   </script>
 </body>

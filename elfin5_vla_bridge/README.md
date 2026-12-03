@@ -59,8 +59,9 @@ order on the same TCP session: six `PushServoJ` joint targets first, then a
 not send duplicate commands. This preserves the `[j1..j6, gripper_mm]` action
 contract for LeRobot/VLA clients. The WebSocket keeps only the latest pending
 action while TCP I/O is busy, dropping stale updates rather than building a
-command backlog. Slider changes are only sent through the full action vector;
-when ServoJ is stopped, they are staged until the stream is enabled. The
+command backlog. In joint/Cartesian arm mode, slider changes are sent through
+the full action vector; when the arm stream is stopped, they are staged unless
+the separate gripper-only mode is enabled. The
 configured speed/force default
 to 250 mm/s and 10. Fake feedback is normalized to `[0, 1]` from the commanded
 `0..140 mm` target immediately (after the TCP acknowledgement when hardware is
@@ -68,6 +69,15 @@ enabled); it is not sensor feedback. When the gate is disabled, slider changes
 only affect the stub and cannot move physical hardware. The TCP protocol offers
 no gripper stop command, so do not issue commands without a clear, supervised
 workspace.
+
+For teach-pendant arm operation, use the separate read-only gripper path: click
+**Connect (read-only)**, check **Gripper area clear**, then **Enable gripper-only
+control**. This does not start ServoJ/ServoP. The gripper slider sends the latest
+target live at the same 15 Hz cadence as normal mode and returns after the
+controller accepts each command; it does not wait for the full gripper movement
+to finish. It can run while the teach pendant moves the arm; the web app itself
+will not start an arm stream until gripper-only mode is disabled. Disable this
+mode before starting a bridge arm stream.
 
 ## 15 Hz keyboard/web teleop and checks
 
@@ -94,6 +104,29 @@ available for absolute targets. Its WebSocket runs at 15 Hz and keeps only the
 latest pending action when TCP I/O is busy. The action panel shows the raw
 `[j1, j2, j3, j4, j5, j6, gripper_pos_mm]` vector.
 
+## Manual Cartesian ServoP mode
+
+The web UI also has a separate **Cartesian · ServoP** mode for mouse sliders
+and keyboard jogs. It sends absolute controller TCP targets in this order:
+
+```text
+[X_mm, Y_mm, Z_mm, RX_deg, RY_deg, RZ_deg, gripper_pos_mm]
+```
+
+The controller's `StartServo`/`PushServoP` performs its own inverse kinematics.
+`RX/RY/RZ` are the controller's orientation angles in degrees, not ROS
+quaternions and not transformed to another reference frame. Cartesian safety is
+anchored at the measured starting pose, limits XYZ to a local +/-50 mm box and
+rotation to +/-15 degrees, and clamps each 15 Hz tick to 1 mm / 1 degree. These
+are conservative jog bounds, not collision checking; inspect the workcell and
+keep the physical E-stop within reach. Stop the active mode before switching
+between ServoJ and ServoP.
+
+Cartesian ServoP is a **manual control mode only**. Pilot recording/replay and
+LeRobot/SmolVLA continue to use joint-space `[j1..j6 degrees,
+gripper_pos_mm]`; do not record Cartesian targets as if they were the seven joint
+features.
+
 Read-only loop/camera check:
 
 ```sh
@@ -119,7 +152,7 @@ environment, because LeRobot has its own Torch/OpenCV dependency set:
 uv sync --project lerobot_robot_elfin5 --python 3.12
 ```
 
-From the repository root, record one pilot episode (replace `YOUR_HF_USER`):
+From the repository root, record one pilot episode locally:
 
 ```sh
 PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 lerobot-record \
@@ -139,14 +172,27 @@ PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 lerobot-record \
   --robot.confirm_motion=true \
   --teleop.type=elfin5_keyboard \
   --teleop.id=elfin5-keyboard \
-  --dataset.repo_id=YOUR_HF_USER/elfin5-pilot \
+  --dataset.repo_id=local/elfin5-pilot \
   --dataset.root=./data/elfin5-pilot \
+  --dataset.push_to_hub=false \
   --dataset.fps=15 \
   --dataset.num_episodes=1 \
   --dataset.single_task="Teleoperate the Elfin5 arm and gripper" \
   --dataset.video=true \
   --display_data=true
 ```
+
+`--dataset.repo_id` is required even for local-only recording; `local/elfin5-pilot`
+is an identifier, not a Hugging Face account. `--dataset.root` sets the local
+output directory, and `--dataset.push_to_hub=false` prevents an upload. To publish
+to the Hugging Face Hub instead, change `repo_id` to
+`YOUR_HF_USER/elfin5-pilot`, omit `--dataset.push_to_hub=false`, and make sure
+you are logged in to Hugging Face.
+
+The LeRobot keyboard plugin uses Pynput global capture and requires an X11
+session. The standalone curses teleop works in an interactive terminal; the web
+UI keyboard/sliders work in the browser. The LeRobot recording command above
+uses the `elfin5_keyboard` teleoperator.
 
 Both plugin config flags and the `.env` gates are required for hardware writes.
 The plugin prompts you to type `RECORD` before starting ServoJ. It registers
@@ -273,3 +319,152 @@ state or robot connection.
 | `ELFIN_CAMERA_TOP_DEVICE` | `/dev/video2` | Top/scene camera V4L2 node |
 
 Run the unit tests with `uv run pytest elfin5_vla_bridge/tests`.
+
+## SOP: boot, teleoperate, record, replay
+
+This procedure uses the bridge's **direct TCP** driver. Do not run Docker's
+MoveIt/TCP arm controller, the web bridge, and the LeRobot recorder as competing
+arm-control clients at the same time.
+
+### 1. Check host and configuration
+
+From the repository root, confirm camera access and capture nodes:
+
+```sh
+id -nG
+ls -l /dev/video*
+test -r /dev/video0 -a -w /dev/video0 && echo video0-ok
+test -r /dev/video2 -a -w /dev/video2 && echo video2-ok
+```
+
+Use the capture nodes `/dev/video0` (wrist) and `/dev/video2` (top/scene), not
+metadata nodes `/dev/video1` or `/dev/video3`. If access fails, add the login to
+the `video` group and log out/back in. In the repository-root `.env`, verify:
+
+```dotenv
+ELFIN_TCP_ROBOT_IP=192.168.1.63
+ELFIN_TCP_ROBOT_PORT=10003
+ELFIN_SERVO_HZ=15
+# Keep false for camera-only/read-only inspection; enable explicitly for use.
+ELFIN_SERVO_ALLOW_MOTION=true
+ELFIN_SERVO_ALLOW_GRIPPER=true
+```
+
+The host app reads `.env` on startup, while exported shell values override it.
+Set `ELFIN_SERVO_ALLOW_GRIPPER=false` if you only want fake gripper feedback.
+Servos must still be enabled from the teach pendant; this app never powers them
+on. It does not move on connect.
+
+### 2. Start the web teleop and verify cameras
+
+```sh
+uv sync
+uv run python -m elfin5_vla_bridge.web_test.server
+```
+
+Open <http://127.0.0.1:8080/> and click **Connect (read-only)**. Check that the
+wrist and top/scene views are live and show fresh-frame status. The action panel
+is the 7-value teleop/VLA stand-in: `[j1, j2, j3, j4, j5, j6, gripper_pos_mm]`.
+It uses degrees for joints and 0–140 mm for the gripper. Web keyboard jogs are
+`1/a` J1, `2/s` J2, `3/d` J3, `4/f` J4, `5/g` J5, `6/h` J6, `[`/`]` gripper,
+`0` measured-pose hold, and Space for software stop.
+
+Before enabling: clear the workspace, verify the pendant and physical E-stop,
+and remain at the robot. Select joint ServoJ or manual Cartesian ServoP, check
+the confirmation box, and click the matching **Enable** button. The arm starts
+by holding its measured pose; use small jogs for the pilot. The UI sends at 15 Hz.
+Press **SOFTWARE STOP** to stop/latch, then **Reset software
+stop** before starting another arm stream. The stop is not a safety-rated E-stop.
+
+For standalone terminal keyboard teleop, stop the web server first and run:
+
+```sh
+uv run python scripts/teleop_keyboard.py
+```
+
+It asks you to type `HOLD` before streaming. Its key bindings match the web UI.
+Do not run the web server and this keyboard process together; both would control
+the same robot.
+
+### 3. Run the 15 Hz health check
+
+Read-only observation/camera test (no ServoJ commands):
+
+```sh
+uv run python scripts/check_15hz_loop.py --seconds 10
+```
+
+To test the actual ServoJ hold loop, stop the web server, set
+`ELFIN_SERVO_ALLOW_MOTION=true`, and use `--hold-servo`; it prompts for `HOLD`.
+To also test Robotiq open/close response, set
+`ELFIN_SERVO_ALLOW_GRIPPER=true` and add `--exercise-gripper`. The script asks
+for `OPEN-CLOSE`, sends 140 mm then 0 mm with the arm stopped, and reports TCP
+acknowledgement plus `RobotiqStatus` busy state. There is no gripper position
+sensor, so the state value in recorded observations is the commanded position,
+not measured feedback.
+
+### 4. Record one pilot episode with LeRobot
+
+Install the optional LeRobot plugin in its own Python 3.12+ environment from the
+repository root. This keeps LeRobot's Torch/OpenCV dependencies separate from
+the ROS/host bridge environment:
+
+```sh
+uv sync --project lerobot_robot_elfin5 --python 3.12
+```
+
+Stop the web server and other arm-control clients. With the motion/gripper gates
+set in `.env`, record one episode (replace `YOUR_HF_USER`):
+
+```sh
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 lerobot-record \
+  --robot.type=elfin5 \
+  --robot.id=elfin5-pilot \
+  --robot.robot_ip=192.168.1.63 \
+  --robot.robot_port=10003 \
+  --robot.controller_robot_id=0 \
+  --robot.wrist_camera_device=/dev/video0 \
+  --robot.top_camera_device=/dev/video2 \
+  --robot.camera_width=640 \
+  --robot.camera_height=480 \
+  --robot.camera_fps=15 \
+  --robot.control_hz=15 \
+  --robot.allow_motion=true \
+  --robot.allow_gripper=true \
+  --robot.confirm_motion=true \
+  --teleop.type=elfin5_keyboard \
+  --teleop.id=elfin5-keyboard \
+  --dataset.repo_id=YOUR_HF_USER/elfin5-pilot \
+  --dataset.root=./data/elfin5-pilot \
+  --dataset.fps=15 \
+  --dataset.num_episodes=1 \
+  --dataset.single_task="Teleoperate the Elfin5 arm and gripper" \
+  --dataset.video=true \
+  --display_data=true
+```
+
+The plugin also asks you to type `RECORD`. Its feature order is `j1..j6`
+degrees, then `gripper_pos_mm` millimetres. LeRobot packs these raw values into
+float32 7-element `observation.state` and `action` vectors without manual
+normalization. Camera dataset keys are `observation.images.top` (camera1,
+video2) and `observation.images.wrist` (camera2, video0), both RGB
+`uint8 (480,640,3)` at 15 FPS. Ensure the physical gripper is at its intended
+starting position (normally 0 mm/closed); the observation is a command echo.
+
+### 5. Replay and check the pilot
+
+After recording, replay only with the workcell clear and the motion gate enabled:
+
+```sh
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python scripts/replay_episode.py \
+  --repo-id YOUR_HF_USER/elfin5-pilot \
+  --root ./data/elfin5-pilot \
+  --episode 0
+```
+
+The script checks dataset FPS, seven-value finite state/action vectors, camera
+frame shape/dtype, and timestamp spacing before asking you to type `REPLAY`. It
+replays through `Elfin5Robot.send_action()` at 15 Hz with `safety.py` clamping,
+and reports overruns and the largest clamp applied. Inspect the pilot before
+collecting a larger dataset or using it for SmolVLA training.
