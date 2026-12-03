@@ -90,6 +90,93 @@ Do not run the web bridge, LeRobot recorder, MoveIt, or another arm-commanding
 client concurrently against the same controller. Use the physical E-stop for
 emergencies; software stop is not safety-rated.
 
+## SmolVLA fine-tuning and safe Elfin5 rollout
+
+The LeRobot environment includes the SmolVLA dependencies. From the repository
+root, install/update it once:
+
+```sh
+uv sync --project lerobot_robot_elfin5 --python 3.12
+```
+
+Set the root printed by the web UI when you clicked **Finish dataset**. The
+dataset ID for the web recorder is derived from its timestamped folder name:
+
+```sh
+export DATASET_ROOT="$PWD/data/web-recordings/<timestamp-folder>"
+export DATASET_REPO_ID="local/elfin5-web-$(basename "$DATASET_ROOT")"
+```
+
+Validate the finalized dataset (15 FPS, raw seven-float state/action vectors,
+camera shape/FPS, statistics, and LeRobot episode metadata):
+
+```sh
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python scripts/inspect_elfin5_dataset.py "$DATASET_ROOT" \
+  --repo-id "$DATASET_REPO_ID"
+```
+
+Use the 5,000-step run to verify the pipeline, not to judge generalization. The
+official SmolVLA guide suggests roughly 50 good demonstrations per task as a
+starting point, spread across task variations; the current 7-episode dataset is
+still a small pilot.
+
+Run the 5,000-step smoke fine-tune; it uses `lerobot/smolvla_base`, bfloat16
+when supported, and automatically lowers micro-batch size while increasing
+gradient accumulation if free GPU memory is limited:
+
+```sh
+export JOB_NAME="smoke_$(date +%Y%m%d_%H%M%S)"
+PYTHONPATH="$PWD" scripts/train_smolvla.sh smoke
+export VLA_CHECKPOINT="$PWD/outputs/train/smolvla_elfin5/$JOB_NAME/checkpoints/last/pretrained_model"
+```
+
+The full profile uses 20,000 steps:
+
+```sh
+export JOB_NAME="full_$(date +%Y%m%d_%H%M%S)"
+PYTHONPATH="$PWD" scripts/train_smolvla.sh full
+export VLA_CHECKPOINT="$PWD/outputs/train/smolvla_elfin5/$JOB_NAME/checkpoints/last/pretrained_model"
+```
+
+First verify predictions without moving the arm. This connects read-only,
+executes the policy on a background worker, and logs predicted, safety-clamped,
+and measured `[j1..j6 degrees, gripper mm]` values to JSONL:
+
+```sh
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python scripts/run_vla_rollout.py \
+  --checkpoint "$VLA_CHECKPOINT" \
+  --dataset-root "$DATASET_ROOT" \
+  --dataset-repo-id "$DATASET_REPO_ID" \
+  --task "YOUR_TASK_INSTRUCTION" \
+  --duration-sec 10
+```
+
+The standalone runner is dry-run by default. It executes 15 Hz safety-limited
+action chunks on a separate inference thread, checks each predicted action
+through `Elfin5Robot.send_action()` in live mode, and aborts on Space, Esc,
+Ctrl+C, stale inference, or a missed watchdog deadline. For physical motion,
+keep the workcell/E-stop supervised, enable both environment gates, and pass
+the explicit live flag:
+
+```sh
+ELFIN_SERVO_ALLOW_MOTION=true ELFIN_SERVO_ALLOW_GRIPPER=true \
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python scripts/run_vla_rollout.py \
+  --checkpoint "$VLA_CHECKPOINT" \
+  --dataset-root "$DATASET_ROOT" \
+  --dataset-repo-id "$DATASET_REPO_ID" \
+  --task "YOUR_TASK_INSTRUCTION" \
+  --enable-motion --duration-sec 30
+```
+
+Alternatively, `scripts/lerobot_rollout_elfin5.sh --enable-motion` wraps
+LeRobot's standard 15 Hz RTC rollout CLI; set `VLA_CHECKPOINT` and `VLA_TASK`
+first. Both live paths require explicit confirmation and the bridge motion gate.
+The web recorder's gripper value remains a command echo, not physical position
+feedback; review the action/state semantics before deploying a trained policy.
+
 ---
 
 ## Quick start

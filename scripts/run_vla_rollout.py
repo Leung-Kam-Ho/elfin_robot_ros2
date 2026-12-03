@@ -17,7 +17,6 @@ import os
 import queue
 import re
 import select
-import signal
 import sys
 import threading
 import time
@@ -57,13 +56,13 @@ def _validate_dataset_metadata(metadata: Any) -> dict:
     expected_names = list(ACTION_NAMES)
     for key in ("action", "observation.state"):
         feature = features.get(key, {})
-        if feature.get("dtype") != "float32" or feature.get("shape") != [7]:
+        if feature.get("dtype") != "float32" or tuple(feature.get("shape", ())) != (7,):
             raise ValueError(f"{key} must have dtype float32 and shape [7]")
         if feature.get("names") != expected_names:
             raise ValueError(f"Unexpected {key} ordering: {feature.get('names')}")
     for key in ("observation.images.top", "observation.images.wrist"):
         feature = features.get(key, {})
-        if feature.get("shape") != [480, 640, 3]:
+        if tuple(feature.get("shape", ())) != (480, 640, 3):
             raise ValueError(f"{key} must be 640x480 RGB")
         if feature.get("info", {}).get("video.fps", FPS) != FPS:
             raise ValueError(f"{key} video metadata must be {FPS} FPS")
@@ -281,6 +280,7 @@ def _run(args: argparse.Namespace) -> int:
     last_policy_action_at: float | None = None
     last_tick_at: float | None = None
     started_at = time.monotonic()
+    live_started_at: float | None = None
     period = 1.0 / FPS
     driver_connected = False
 
@@ -301,6 +301,7 @@ def _run(args: argparse.Namespace) -> int:
         if live:
             robot.start_streaming(mode="joint")
             last_tick_at = time.monotonic()
+            live_started_at = last_tick_at
             print("ServoJ active at 15 Hz. Press Space/Esc or Ctrl+C to stop; use the physical E-stop for emergencies.")
         else:
             print("DRY RUN: robot is connected read-only; no ServoJ or physical action commands will be sent.")
@@ -351,10 +352,12 @@ def _run(args: argparse.Namespace) -> int:
                 now = time.monotonic()
                 if predicted is not None:
                     last_policy_action_at = now
-                elif live and last_policy_action_at is not None and now - last_policy_action_at > args.max_hold_sec:
-                    raise TimeoutError(
-                        f"No fresh policy action for {now - last_policy_action_at:.2f}s; aborting live rollout"
-                    )
+                elif live:
+                    reference = last_policy_action_at or live_started_at or now
+                    if now - reference > args.max_hold_sec:
+                        raise TimeoutError(
+                            f"No fresh policy action for {now - reference:.2f}s; aborting live rollout"
+                        )
                 target = list(predicted) if predicted is not None else list(last_applied)
 
                 if last_tick_at is not None and now - last_tick_at > robot.safety.watchdog_sec:

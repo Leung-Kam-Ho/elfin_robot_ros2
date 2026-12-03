@@ -3,104 +3,245 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Elfin5 joint/Cartesian teleop</title>
+  <title>ELFIN / Operator Console</title>
   <style>
-    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #10151b; color: #e8edf2; }
-    body { max-width: 1050px; margin: 0 auto; padding: 24px; }
-    h1 { margin-bottom: 4px; } .subtle { color: #aab6c2; }
-    .banner { border: 1px solid #bc6b36; background: #392317; padding: 12px 16px; border-radius: 8px; margin: 18px 0; }
-    .status { display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0; }
-    .pill { border: 1px solid #3b4652; border-radius: 20px; padding: 6px 12px; }
-    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 18px 0; }
-    button { border: 0; border-radius: 6px; padding: 10px 16px; font-weight: 700; cursor: pointer; background: #356a9a; color: white; }
-    button:disabled { opacity: .45; cursor: not-allowed; } button.stop { background: #c33333; }
-    button.reset { background: #555e68; } label.confirm { color: #f0c98e; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
-    .joint { border: 1px solid #303a45; background: #171e26; border-radius: 8px; padding: 12px; }
-    .camera-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin: 20px 0; }
-    .camera { border: 1px solid #303a45; background: #171e26; border-radius: 8px; padding: 12px; margin: 0; }
-    .camera img { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #050607; border-radius: 5px; }
-    .camera figcaption { display: flex; justify-content: space-between; margin-bottom: 8px; }
-    .camera-status { color: #aab6c2; font-size: .85rem; }
-    .action-card { border: 1px solid #356a9a; background: #142433; border-radius: 8px; padding: 14px; margin: 18px 0; }
-    .action-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
-    .action-heading span { color: #aab6c2; font-size: .9rem; }
-    .action-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 8px; margin-bottom: 12px; }
-    .action-value { background: #101a23; border-radius: 5px; padding: 8px; }
-    .record-card { border: 1px solid #6c5a92; background: #211b2c; border-radius: 8px; padding: 14px; margin: 18px 0; }
-    .record-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 10px 0; }
-    .record-controls input[type=text] { min-width: 280px; max-width: 100%; padding: 9px; }
-    #record-status { color: #c8b8e8; overflow-wrap: anywhere; }
-    .action-value span { display: block; color: #aab6c2; font-size: .8rem; }
-    .action-value strong { font-family: ui-monospace, monospace; }
-    #action-vector { display: block; overflow-wrap: anywhere; color: #9cdbff; font-family: ui-monospace, monospace; }
-    .joint header { display: flex; justify-content: space-between; font-weight: 700; }
-    input[type=range] { width: 100%; margin: 12px 0 4px; accent-color: #59a8ec; }
-    .reading { color: #aab6c2; font-size: .9rem; display: flex; justify-content: space-between; }
-    #message { min-height: 1.5em; color: #f0c98e; } .warning { color: #ff9999; }
-    .fineprint { font-size: .88rem; color: #aab6c2; line-height: 1.5; }
+    :root {
+      color-scheme: dark;
+      --ink: #121212;
+      --panel: #181818;
+      --panel-raised: #202020;
+      --bone: #f2f0e9;
+      --muted: #a8a69e;
+      --line: #45443f;
+      --acid: #e6ff55;
+      --alert: #ff563e;
+      --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--ink);
+      color: var(--bone);
+    }
+    * { box-sizing: border-box; }
+    body {
+      max-width: 1680px;
+      min-height: 100vh;
+      margin: 0 auto;
+      padding: clamp(16px, 3vw, 42px);
+      background-color: var(--ink);
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.92' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.16'/%3E%3C/svg%3E");
+      background-size: 180px 180px;
+    }
+    h1, h2, h3, p, figure { margin-top: 0; }
+    h1, h2, h3, button { text-transform: uppercase; }
+    h1 {
+      position: relative;
+      isolation: isolate;
+      margin: 8px 0 0;
+      font-size: clamp(2.4rem, 7vw, 6.5rem);
+      line-height: .88;
+      letter-spacing: -.075em;
+      font-weight: 950;
+      font-stretch: expanded;
+    }
+    h1::before {
+      content: "ELFIN / OPERATOR";
+      position: absolute;
+      z-index: -1;
+      top: .1em;
+      left: .025em;
+      color: transparent;
+      -webkit-text-stroke: 1px #34332e;
+      transform: translate(3px, 3px);
+      white-space: nowrap;
+    }
+    h2 { font-size: 1rem; letter-spacing: .04em; margin: 0; }
+    .eyebrow, .micro, .camera-status, .record-kicker, .status-label {
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: .68rem;
+      letter-spacing: .14em;
+      line-height: 1.5;
+      text-transform: uppercase;
+    }
+    .masthead { border-bottom: 1px solid var(--line); padding-bottom: 24px; }
+    .mast-top, .section-head, .camera figcaption, .action-heading, .joint header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .mast-meta { text-align: right; }
+    .subtle { color: var(--muted); font-size: .93rem; margin: 12px 0 0; }
+    .status { display: flex; flex-wrap: wrap; gap: 0; margin-top: 22px; border: 1px solid var(--line); }
+    .pill { min-height: 38px; display: inline-flex; align-items: center; border-right: 1px solid var(--line); padding: 8px 12px; font: 700 .68rem/1.3 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+    .pill:last-child { border-right: 0; }
+    .banner { margin: 18px 0 0; border: 1px solid #8a493b; border-left: 5px solid var(--alert); padding: 12px 14px; background: #241815; color: #f4d2c9; font-size: .83rem; line-height: 1.5; }
+    .banner strong { color: var(--alert); font-family: var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+    .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+    button, select, input[type=text] { min-height: 42px; border: 1px solid var(--line); border-radius: 0; background: var(--panel); color: var(--bone); font: 750 .72rem/1.2 var(--mono); letter-spacing: .055em; }
+    button { padding: 0 14px; cursor: pointer; }
+    button:hover:not(:disabled) { color: var(--ink); background: var(--acid); border-color: var(--acid); }
+    button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--acid); outline-offset: 2px; }
+    button:disabled { opacity: .38; cursor: not-allowed; }
+    button.stop { color: var(--bone); border-color: var(--alert); background: #551e17; }
+    button.stop:hover:not(:disabled) { color: white; background: #9c2e20; border-color: var(--alert); }
+    button.reset { background: #282824; }
+    select { padding: 0 30px 0 10px; }
+    .toolbar-group { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .toolbar-label, label.confirm { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font: 650 .68rem/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+    label.confirm { min-height: 42px; padding: 0 10px; border: 1px solid var(--line); color: var(--bone); }
+    input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--acid); }
+    .workbench { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(300px, .82fr); gap: 14px; align-items: start; margin: 16px 0; }
+    .camera-section, .operator-rail, .action-card, .joint, .record-card { border: 1px solid var(--line); background: rgba(24, 24, 24, .96); }
+    .camera-section { min-width: 0; }
+    .section-head { min-height: 48px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+    .camera-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--line); }
+    .camera { min-width: 0; margin: 0; padding: 10px; background: var(--panel); }
+    .camera figcaption { min-height: 28px; margin-bottom: 8px; }
+    .camera figcaption strong { font: 800 .72rem/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+    .camera-status { max-width: 65%; text-align: right; overflow-wrap: anywhere; font-size: .58rem; letter-spacing: .04em; }
+    .camera img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #090909; border: 1px solid #34342f; }
+    .operator-rail { min-width: 0; }
+    .operator-rail > section + section { border-top: 1px solid var(--line); }
+    .gripper-module { padding: 0 14px 14px; }
+    .gripper-module .section-head { margin: 0 -14px 12px; }
+    .gripper-module .pill { min-height: 0; border: 1px solid var(--line); padding: 6px 8px; font-size: .58rem; }
+    .gripper-module .joint { border: 0; padding: 12px 0 8px; background: transparent; }
+    .gripper-module .joint header { display: block; }
+    .gripper-module .joint-name { display: block; font: 800 .72rem/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+    .gripper-module #current-6 { display: block; margin-top: 5px; color: var(--muted); font:  .62rem/1.4 var(--mono); }
+    .gripper-module input[type=range] { height: 30px; margin: 15px 0 8px; accent-color: var(--acid); }
+    .gripper-module .reading { display: flex; justify-content: space-between; color: var(--muted); font: .67rem/1.4 var(--mono); text-transform: uppercase; }
+    .gripper-module #target-6 { color: var(--acid); font-weight: 800; }
+    .gripper-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+    .gripper-actions button { padding: 8px; }
+    .gripper-safety { margin-top: 10px; }
+    .gripper-safety label { width: 100%; }
+    .gripper-hint { margin: 11px 0 0; color: var(--muted); font-size: .76rem; line-height: 1.5; }
+    .record-card { padding: 0 14px 14px; margin: 0; }
+    .record-card .section-head { margin: 0 -14px 12px; }
+    .record-card p { margin: 0 0 12px; }
+    .record-controls { display: grid; gap: 8px; }
+    .record-controls label { display: grid; gap: 6px; color: var(--muted); font: 650 .65rem/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+    .record-controls input[type=text] { width: 100%; min-width: 0; padding: 0 10px; font: 500 .77rem/1.3 system-ui, sans-serif; letter-spacing: 0; text-transform: none; }
+    #record-status { min-height: 2.4em; margin-top: 10px; color: var(--acid); font: .63rem/1.5 var(--mono); overflow-wrap: anywhere; }
+    .record-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .record-buttons #record-start { grid-column: 1 / -1; color: var(--ink); border-color: var(--acid); background: var(--acid); }
+    .record-buttons #record-start:hover:not(:disabled) { color: var(--bone); background: #30302b; }
+    .record-buttons #record-stop { grid-column: 1 / -1; }
+    .action-card { padding: 14px; margin: 14px 0; }
+    .action-heading { align-items: flex-start; margin-bottom: 12px; }
+    .action-heading strong { font-size: .78rem; letter-spacing: .04em; }
+    .action-heading span { color: var(--muted); font: .63rem/1.5 var(--mono); text-align: right; }
+    .action-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 1px; margin-bottom: 12px; border: 1px solid var(--line); background: var(--line); }
+    .action-value { min-width: 0; padding: 9px; background: var(--ink); }
+    .action-value span { display: block; color: var(--muted); font: .62rem/1.5 var(--mono); }
+    .action-value strong { font: 700 .85rem/1.5 var(--mono); }
+    #action-vector { display: block; overflow-wrap: anywhere; color: var(--acid); font: .7rem/1.5 var(--mono); }
+    #sliders { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); }
+    .joint { min-width: 0; padding: 12px; border: 0; }
+    .joint header { align-items: flex-start; font: 700 .68rem/1.4 var(--mono); text-transform: uppercase; }
+    .joint header > span:last-child { color: var(--muted); text-align: right; }
+    input[type=range] { width: 100%; margin: 12px 0 4px; accent-color: var(--acid); }
+    .reading { color: var(--muted); font: .65rem/1.5 var(--mono); display: flex; justify-content: space-between; text-transform: uppercase; }
+    #message { min-height: 1.5em; margin: 8px 0; color: var(--acid); font: .72rem/1.5 var(--mono); }
+    #message:empty { min-height: 0; }
+    .fineprint { font-size: .76rem; color: var(--muted); line-height: 1.55; }
+    .page-foot { display: flex; justify-content: space-between; gap: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+    .page-foot .fineprint { max-width: 1100px; margin: 0; }
+    code { color: var(--bone); font-family: var(--mono); }
+    @media (max-width: 900px) {
+      .workbench { grid-template-columns: minmax(0, 1fr); }
+      .operator-rail { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+      .operator-rail > section + section { border-top: 0; border-left: 1px solid var(--line); }
+    }
+    @media (max-width: 620px) {
+      body { padding: 14px; }
+      .mast-top { align-items: flex-start; }
+      .mast-meta { max-width: 120px; }
+      .camera-grid { grid-template-columns: minmax(0, 1fr); }
+      .operator-rail { display: block; }
+      .operator-rail > section + section { border-top: 1px solid var(--line); border-left: 0; }
+      #sliders { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .status .pill { flex: 1 1 46%; border-bottom: 1px solid var(--line); }
+      .status .pill:nth-child(2n) { border-right: 0; }
+      .status .pill:last-child { border-bottom: 0; }
+      .page-foot { display: block; }
+    }
   </style>
 </head>
 <body>
-  <h1>Elfin5 teleoperation</h1>
-  <div class="subtle">Local 15 Hz joint ServoJ and Cartesian ServoP control</div>
-  <div class="banner"><strong>Physical safety:</strong> Confirm the workcell is clear and the pendant/physical E-stop is immediately reachable. The red button is a software stop request, not a certified emergency stop. TCP/Python is not hard real-time. Never test unattended.</div>
+  <header class="masthead">
+    <div class="mast-top">
+      <div><div class="eyebrow">ELFIN ROBOTICS / FIELD INTERFACE 01</div><h1>ELFIN / OPERATOR</h1><p class="subtle">Local teleoperation console · 15 Hz · gripper-first workbench</p></div>
+      <div class="mast-meta eyebrow">LOCAL LINK<br>CONTROL / RECORD</div>
+    </div>
   <div class="status">
     <span class="pill" id="connection">Disconnected</span>
     <span class="pill" id="motion">Motion disabled</span>
     <span class="pill" id="gripper-mode">Gripper: fake only</span>
-    <span class="pill">Stream: <span id="rate">15</span> Hz</span>
-    <span class="pill">Units: joints ° · gripper mm (0 closed / 140 open)</span>
+    <span class="pill">Rate&nbsp; <span id="rate">15</span>&nbsp; Hz</span>
+    <span class="pill">Gripper&nbsp; 0 closed / 140 open mm</span>
   </div>
+  </header>
+  <div class="banner"><strong>Safety /</strong> Confirm the workcell is clear and keep the pendant / physical E-stop immediately reachable. Software stop is not a certified emergency stop. TCP/Python is not hard real-time. Never test unattended.</div>
   <div class="controls">
-    <button id="connect">Connect (read-only)</button>
-    <label>Control space
+    <div class="toolbar-group"><button id="connect">01 / Connect · read only</button></div>
+    <div class="toolbar-group"><label class="toolbar-label">Arm space
       <select id="control-mode" disabled>
         <option value="joint">Joint space · ServoJ</option>
         <option value="cartesian">Cartesian · ServoP</option>
       </select>
-    </label>
-    <label class="confirm"><input id="confirm" type="checkbox"> Workcell clear; physical E-stop checked</label>
-    <button id="enable" disabled>Enable ServoJ hold/stream</button>
-    <label class="confirm"><input id="confirm-gripper" type="checkbox"> Gripper area clear</label>
-    <button id="enable-gripper" disabled>Enable gripper-only control</button>
-    <button id="disable-gripper" class="reset" disabled>Disable gripper-only control</button>
-    <button id="stop" class="stop">SOFTWARE STOP</button>
-    <button id="reset" class="reset">Reset software stop</button>
+    </label><label class="confirm"><input id="confirm" type="checkbox"> Workcell + E-stop checked</label><button id="enable" disabled>Enable arm stream</button></div>
+    <div class="toolbar-group"><button id="stop" class="stop">STOP / LATCH</button><button id="reset" class="reset">Reset stop</button></div>
   </div>
-  <section class="record-card">
-    <strong>Passive LeRobot recording · no ServoJ</strong>
-    <p class="fineprint">Requires Connect and gripper-only control. Pendant joint motion is sampled; joint action labels use the next measured pose because pendant setpoints are unavailable. Web gripper targets are logged; gripper “feedback” is command echo, not a sensor reading.</p>
-    <div class="record-controls">
-      <label>Task <input id="record-task" type="text" maxlength="500" value="Teleoperate the Elfin5 arm and gripper"></label>
-      <button id="record-start" disabled>Start episode</button>
-      <button id="record-stop" class="stop" disabled>Stop and save episode</button>
-      <button id="record-finish" class="reset" disabled>Finish dataset</button>
-    </div>
-    <div id="record-status">Connect, enable gripper-only control, and start the web app with its LeRobot environment to record.</div>
-  </section>
-  <p class="fineprint">Joint keyboard jogs: <code>1/a</code> J1…J6; Cartesian mode uses the same keys for X/Y/Z/RX/RY/RZ (mm/degrees). <code>[</code>/<code>]</code> gripper −/+5 mm; <code>0</code> hold measured pose; <code>Space</code> software stop. Cartesian jogs are anchored to the pose at ServoP start with local safety bounds. Focus a slider to use native slider keys instead.</p>
-  <p id="message" role="status"></p>
-  <div class="camera-grid">
-    <figure class="camera">
-      <figcaption><strong>Wrist RGB</strong><span id="status-wrist" class="camera-status">Waiting for connection</span></figcaption>
-      <img src="/camera/wrist.mjpeg" alt="Wrist camera preview">
-    </figure>
-    <figure class="camera">
-      <figcaption><strong>Top / scene RGB</strong><span id="status-top" class="camera-status">Waiting for connection</span></figcaption>
-      <img src="/camera/top.mjpeg" alt="Top scene camera preview">
-    </figure>
-  </div>
+  <div id="message" role="status" aria-live="polite"></div>
+  <main class="workbench">
+    <section class="camera-section" aria-labelledby="camera-heading">
+      <div class="section-head"><h2 id="camera-heading">01 / Live camera feed</h2><span class="micro">RGB · 640 × 480 · 15 FPS target</span></div>
+      <div class="camera-grid">
+        <figure class="camera">
+          <figcaption><strong>Wrist / RGB</strong><span id="status-wrist" class="camera-status">Waiting for connection</span></figcaption>
+          <img src="/camera/wrist.mjpeg" alt="Wrist camera preview">
+        </figure>
+        <figure class="camera">
+          <figcaption><strong>Top / Scene RGB</strong><span id="status-top" class="camera-status">Waiting for connection</span></figcaption>
+          <img src="/camera/top.mjpeg" alt="Top scene camera preview">
+        </figure>
+      </div>
+    </section>
+    <aside class="operator-rail" aria-label="Gripper and recording controls">
+      <section class="gripper-module" aria-labelledby="gripper-heading">
+        <div class="section-head"><h2 id="gripper-heading">02 / Gripper</h2><span class="micro">Arm stream off</span></div>
+        <div class="pill" id="gripper-rail-status">CONTROL LOCKED</div>
+        <div id="gripper-control-slot"></div>
+        <div class="gripper-safety"><label class="confirm"><input id="confirm-gripper" type="checkbox"> Gripper area clear</label></div>
+        <div class="gripper-actions"><button id="enable-gripper" disabled>Enable gripper</button><button id="disable-gripper" class="reset" disabled>Disable</button></div>
+        <p class="gripper-hint">Slide to set a position: <strong>0 mm = closed</strong> · <strong>140 mm = open</strong>. Web target commands do not stream arm joints.</p>
+      </section>
+      <section class="record-card" aria-labelledby="record-heading">
+        <div class="section-head"><h2 id="record-heading">03 / Episode recorder</h2><span class="record-kicker">Passive · no ServoJ</span></div>
+        <p class="fineprint">Pendant joint motion is sampled. Gripper targets are logged; the displayed feedback is command echo, not a sensor reading.</p>
+        <div class="record-controls">
+          <label>Task / episode label<input id="record-task" type="text" maxlength="500" value="Teleoperate the Elfin5 arm and gripper"></label>
+          <div class="record-buttons"><button id="record-start" disabled>Start episode</button><button id="record-stop" class="stop" disabled>Stop + save</button><button id="record-finish" class="reset" disabled>Finish dataset</button></div>
+        </div>
+        <div id="record-status">Connect, enable gripper-only control, and start with the LeRobot environment to record.</div>
+      </section>
+    </aside>
+  </main>
   <section class="action-card" aria-live="polite">
-    <div class="action-heading">
-      <strong id="action-heading-title">VLA action input · slider stand-in</strong>
-      <span id="action-heading-units">Absolute target · joints ° · gripper mm</span>
-    </div>
+    <div class="action-heading"><strong id="action-heading-title">VLA action input · slider stand-in</strong><span id="action-heading-units">Absolute target · joints ° · gripper mm</span></div>
     <div class="action-values" id="action-values"></div>
     <code id="action-vector">[0, 0, 0, 0, 0, 0, 0]</code>
   </section>
-  <div class="grid" id="sliders"></div>
-  <p class="fineprint">Joint mode sends <code>[j1..j6 degrees, gripper_position_mm]</code> through ServoJ. Cartesian mode sends <code>[x,y,z mm, rx,ry,rz controller degrees, gripper_position_mm]</code> through ServoP. Cartesian targets are bounded around the measured start pose and per-tick clamped. LeRobot recording remains joint-space with raw degrees/mm. Fake gripper feedback is normalized to 0.0–1.0; it is not sensor feedback. Cameras are 640x480 RGB at a 15 FPS target. Closing this control session triggers a latched software stop.</p>
+  <section aria-labelledby="arm-sliders-heading">
+    <div class="section-head"><h2 id="arm-sliders-heading">04 / Arm target controls</h2><span class="micro">Disabled unless arm streaming is enabled</span></div>
+    <div class="grid" id="sliders"></div>
+  </section>
+  <footer class="page-foot">
+    <p class="fineprint">Joint mode sends <code>[j1..j6°, gripper mm]</code> through ServoJ. Cartesian mode sends <code>[XYZ mm, RX/RY/RZ°, gripper mm]</code> through ServoP, bounded around the measured start pose. <code>1/a</code>–<code>6/h</code> jog axes; <code>[</code>/<code>]</code> adjusts gripper; <code>0</code> holds measured pose; <code>Space</code> requests software stop. Closing the control session triggers a latched software stop.</p>
+    <span class="eyebrow">END / 01</span>
+  </footer>
   <script>
     const jointNames = ['j1','j2','j3','j4','j5','j6','gripper_pos_mm'];
     const cartesianNames = ['x_mm','y_mm','z_mm','rx_deg','ry_deg','rz_deg','gripper_pos_mm'];
@@ -209,6 +350,8 @@
       }
       sliders.append(card);
     });
+    // Keep the gripper slider beside the camera previews for the gripper-first workflow.
+    document.getElementById('gripper-control-slot').append(cards[6]);
     renderAction();
     const msg = text => { document.getElementById('message').textContent = text || ''; };
     const request = async (path, body) => {
@@ -225,6 +368,10 @@
         : (gripperCommandActive ? 'Sending Robotiq target…'
           : (gripperControlEnabled ? 'Gripper-only mode · arm stream off'
             : (gripperHardwareEnabled ? 'TCP available · enable gripper-only mode' : 'Gripper: fake only (set ELFIN_SERVO_ALLOW_GRIPPER=true)')));
+      document.getElementById('gripper-rail-status').textContent = gripper.last_error
+        ? 'GRIPPER ERROR'
+        : (gripperCommandActive ? 'COMMAND IN PROGRESS'
+          : (gripperControlEnabled ? 'CONTROL ENABLED' : (gripperHardwareEnabled ? 'READY TO ENABLE' : 'CONTROL LOCKED')));
       document.getElementById('enable-gripper').disabled = !connected || !gripperHardwareEnabled || streaming || gripperControlEnabled || gripperCommandActive;
       document.getElementById('disable-gripper').disabled = !gripperControlEnabled || gripperCommandActive;
       inputs[6].disabled = !streaming && !gripperControlEnabled;

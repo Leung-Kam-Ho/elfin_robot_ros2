@@ -78,7 +78,12 @@ TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 JOB_NAME="${JOB_NAME:-${PROFILE}_${TIMESTAMP}}"
 OUTPUT_DIR="${OUTPUT_DIR:-$ROOT_DIR/outputs/train/smolvla_elfin5/$JOB_NAME}"
 
-mkdir -p "$OUTPUT_DIR"
+if [[ -e "$OUTPUT_DIR" ]]; then
+  echo "Output directory already exists: $OUTPUT_DIR" >&2
+  echo "Choose a fresh JOB_NAME or OUTPUT_DIR; LeRobot will create the run directory." >&2
+  exit 2
+fi
+mkdir -p "$(dirname "$OUTPUT_DIR")"
 echo "Training profile: $PROFILE"
 echo "Dataset: $DATASET_REPO_ID ($DATASET_ROOT)"
 echo "Device/dtype: $DEVICE / $TRAIN_DTYPE; batch=$BATCH_SIZE; gradient accumulation=$GRAD_ACCUM_STEPS"
