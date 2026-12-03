@@ -233,6 +233,13 @@
     function updateRecordingControls(recording = {}) {
       const active = Boolean(recording.active);
       const datasetOpen = Boolean(recording.dataset_open);
+      const ready = recording.ready ?? Boolean(
+        recording.available
+        && recording.connected
+        && !recording.streaming
+        && recording.gripper_control_enabled
+        && recording.websocket_active
+      );
       const blockedReason = !recording.available
         ? 'Restart the web server with the lerobot_robot_elfin5 environment.'
         : (!recording.connected
@@ -242,7 +249,7 @@
             : (!recording.gripper_control_enabled
               ? 'Enable gripper-only control first.'
               : (recording.streaming ? 'Stop the bridge arm stream before recording.' : ''))));
-      document.getElementById('record-start').disabled = !recording.ready || active;
+      document.getElementById('record-start').disabled = !ready || active;
       document.getElementById('record-stop').disabled = !active;
       document.getElementById('record-finish').disabled = !datasetOpen || active;
       document.getElementById('record-task').disabled = active;

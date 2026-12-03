@@ -503,6 +503,13 @@ def create_app(
                             "streaming": driver.streaming,
                             "gripper_control_enabled": app.state.gripper_control_enabled,
                             "websocket_active": app.state.websocket_active,
+                            "ready": bool(
+                                driver.connected
+                                and not driver.streaming
+                                and app.state.gripper_control_enabled
+                                and app.state.websocket_active
+                                and lerobot_available()
+                            ),
                         },
                     }
                     await websocket.send_json(telemetry)

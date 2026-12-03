@@ -209,6 +209,7 @@ def test_web_recording_captures_joint_gripper_and_camera_samples_without_servoj(
             while len(client.app.state.web_recorder.samples) < 2:
                 message = socket.receive_json()
                 assert message["type"] == "telemetry"
+                assert isinstance(message["web_recording"]["ready"], bool)
 
             saved = client.post("/api/record/stop")
             assert saved.status_code == 200
