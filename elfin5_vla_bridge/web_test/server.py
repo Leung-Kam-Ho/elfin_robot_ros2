@@ -120,27 +120,6 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
         except Exception as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    @app.post("/api/gripper")
-    async def command_gripper(payload: dict[str, Any]) -> dict[str, Any]:
-        if not driver.connected:
-            raise HTTPException(status_code=409, detail="Connect to the robot first")
-        if driver.streaming:
-            raise HTTPException(
-                status_code=409,
-                detail="ServoJ is active; use the full joint-plus-gripper action stream",
-            )
-        try:
-            gripper = await run_in_threadpool(
-                driver.command_gripper_position_mm, payload.get("position_mm")
-            )
-            return gripper
-        except (TypeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-
     @app.post("/api/stop")
     async def stop() -> dict[str, Any]:
         try:

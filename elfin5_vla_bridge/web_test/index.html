@@ -109,16 +109,10 @@
         document.getElementById(`target-${i}`).textContent = `${target[i].toFixed(1)} ${unit}`;
         renderAction();
       });
-      if (i === 6) input.addEventListener('change', async () => {
-        if (streaming) {
-          msg(`Gripper target ${target[6]} mm will be sent with the next joint action.`);
-          return;
-        }
-        try {
-          const result = await request('/api/gripper', {position_mm: target[6]});
-          const mode = result.hardware_enabled ? 'TCP command sent' : 'fake-only mode; no hardware command sent';
-          msg(`Gripper target ${target[6]} mm: ${mode}.`);
-        } catch (e) { msg(`Gripper command failed: ${e.message}`); }
+      if (i === 6) input.addEventListener('change', () => {
+        msg(streaming
+          ? `Gripper target ${target[6]} mm will go in the next 15 Hz action vector.`
+          : `Gripper target ${target[6]} mm staged. Enable the 15 Hz action stream to send it.`);
       });
       sliders.append(card);
     });

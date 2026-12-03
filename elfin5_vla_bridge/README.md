@@ -59,8 +59,9 @@ order on the same TCP session: six `PushServoJ` joint targets first, then a
 not send duplicate commands. This preserves the `[j1..j6, gripper_mm]` action
 contract for LeRobot/VLA clients. The WebSocket keeps only the latest pending
 action while TCP I/O is busy, dropping stale updates rather than building a
-command backlog. A gripper-only UI change while ServoJ is stopped uses the same
-TCP command directly. The configured speed/force default
+command backlog. Slider changes are only sent through the full action vector;
+when ServoJ is stopped, they are staged until the stream is enabled. The
+configured speed/force default
 to 250 mm/s and 10. Fake feedback is normalized to `[0, 1]` from the commanded
 `0..140 mm` target immediately (after the TCP acknowledgement when hardware is
 enabled); it is not sensor feedback. When the gate is disabled, slider changes
@@ -154,7 +155,10 @@ the scalar features in this order: `j1..j6` in degrees, then
 `observation.state` and `action` vectors without normalization. Camera keys map
 to dataset features `observation.images.top` (camera1, `/dev/video2`) and
 `observation.images.wrist` (camera2, `/dev/video0`), both RGB uint8
-`480x640x3` at 15 FPS.
+`480x640x3` at 15 FPS. Since no gripper position sensor is available, place the
+physical gripper at the intended starting position (normally 0 mm/closed) before
+recording; `gripper_pos_mm` in `observation.state` is the bridge's command echo,
+not measured position.
 
 Replay and validate the pilot episode at 15 Hz with safety clamping enabled:
 
