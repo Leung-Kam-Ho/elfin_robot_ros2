@@ -27,24 +27,22 @@ class SafetyController:
     """Limit each absolute target action relative to the prior commanded pose.
 
     Actions are `[j1..j6, gripper]`: joints are absolute angles in degrees;
-    gripper is an absolute position in millimetres. Joint deltas are not accepted.
+    gripper is an absolute position in millimetres (0=closed, 140=fully open).
+    Joint deltas are not accepted.
     """
 
     def __init__(
         self,
         max_joint_step_deg: float = 1.0,
-        max_gripper_step_mm: float = 2.0,
         watchdog_sec: float = 0.15,
     ) -> None:
         for name, value in (
             ("max_joint_step_deg", max_joint_step_deg),
-            ("max_gripper_step_mm", max_gripper_step_mm),
             ("watchdog_sec", watchdog_sec),
         ):
             if not math.isfinite(float(value)) or float(value) <= 0:
                 raise ValueError(f"{name} must be a positive finite number")
         self.max_joint_step_deg = float(max_joint_step_deg)
-        self.max_gripper_step_mm = float(max_gripper_step_mm)
         self.watchdog_sec = float(watchdog_sec)
         self._commanded: list[float] | None = None
         self._last_action_time: float | None = None
@@ -91,9 +89,12 @@ class SafetyController:
             raise SafetyError("Safety controller has no measured starting position")
         result = []
         for index, (current, requested) in enumerate(zip(self._commanded, target)):
-            max_step = (
-                self.max_joint_step_deg if index < 6 else self.max_gripper_step_mm
-            )
+            # Joint steps are rate-limited per tick. The gripper receives its
+            # validated absolute position target in mm; its driver owns motion.
+            if index == 6:
+                result.append(requested)
+                continue
+            max_step = self.max_joint_step_deg
             delta = max(-max_step, min(max_step, requested - current))
             result.append(current + delta)
         self._commanded = result

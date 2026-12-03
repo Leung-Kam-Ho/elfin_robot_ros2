@@ -16,13 +16,21 @@ from typing import Optional, Sequence
 # one directory deeper than its ROS package root. Installed deployments import
 # it normally; this fallback makes `python -m ...` work from the repository.
 try:
-    from elfin_tcp_driver.protocol import HansRobotTcpClient, ProtocolError
+    from elfin_tcp_driver.protocol import (
+        HansRobotTcpClient,
+        ProtocolError,
+        format_robotiq_command,
+    )
 except ModuleNotFoundError:
     _repo_root = Path(__file__).resolve().parents[2]
     _driver_root = _repo_root / "elfin_tcp_driver"
     if (_driver_root / "elfin_tcp_driver" / "protocol.py").is_file():
         sys.path.insert(0, str(_driver_root))
-    from elfin_tcp_driver.protocol import HansRobotTcpClient, ProtocolError
+    from elfin_tcp_driver.protocol import (
+        HansRobotTcpClient,
+        ProtocolError,
+        format_robotiq_command,
+    )
 
 
 class ElfinTcpTransport:
@@ -117,6 +125,14 @@ class ElfinTcpTransport:
             self.robot_id, ",".join(f"{value:.6f}" for value in values)
         )
         self.client.request(command)
+
+    def send_gripper_position_mm(
+        self, position_mm: float, speed_mm_s: float = 250, force: float = 10
+    ) -> None:
+        """Send the existing Robotiq SetRobotiq TCP command (0–140 mm)."""
+        if not self._connected:
+            raise RuntimeError("Transport is not connected")
+        self.client.request(format_robotiq_command(position_mm, speed_mm_s, force))
 
     def stop(self) -> None:
         """Request a controller stop; this is not a certified physical E-stop."""

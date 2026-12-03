@@ -25,7 +25,7 @@ export ELFIN_TCP_ROBOT_PORT=10003
 Connecting only checks DCS and reads actual joint positions; it does not enable
 servos or move. Motion is **disabled by default**. After you have independently
 verified the physical workcell, pendant state, and physical E-stop, start the
-server with this explicit opt-in:
+server with this explicit opt-in for arm motion:
 
 ```sh
 ELFIN_SERVO_ALLOW_MOTION=true uv run python -m elfin5_vla_bridge.web_test.server
@@ -39,6 +39,23 @@ certified safety function or replacement for the physical E-stop. Closing the
 control WebSocket also requests a latched software stop. Keep the physical E-stop
 within reach and never test unattended.
 
+Physical Robotiq commands have a separate opt-in and remain disabled by default.
+Only enable them after checking the gripper's workspace, mounting, and people or
+objects near its fingers:
+
+```sh
+ELFIN_SERVO_ALLOW_MOTION=true ELFIN_SERVO_ALLOW_GRIPPER=true \
+  uv run python -m elfin5_vla_bridge.web_test.server
+```
+
+With `ELFIN_SERVO_ALLOW_GRIPPER=true`, a settled gripper slider target is sent
+once through the existing TCP `SetRobotiq` command (debounced while dragging).
+The configured gripper speed/force default to 250 mm/s and 10. The fake binary
+feedback still reports 1 after the 140 mm open command plus a 0.2 second delay;
+it is not sensor feedback. When the gate is disabled, slider changes only affect
+the stub and cannot move physical hardware. The TCP protocol offers no gripper
+stop command, so do not issue commands without a clear, supervised workspace.
+
 For a trusted-network bind only, explicitly set both `ELFIN_WEB_HOST` and
 `ELFIN_WEB_ALLOW_REMOTE=true`; the local app has no authentication and must not
 be exposed to an untrusted network.
@@ -48,8 +65,9 @@ be exposed to an untrusted network.
 `Elfin5Robot.send_action(action)` takes an **absolute target**, not a delta:
 
 ```text
-[j1, j2, j3, j4, j5, j6, gripper]
- joint angles: degrees      gripper placeholder: millimetres (0..140)
+[j1, j2, j3, j4, j5, j6, gripper_position_mm]
+ joint angles: degrees      gripper command: millimetres (0..140)
+ fake feedback: 0 = closed/not open, 1 = fully open
 ```
 
 The robot TCP `ReadAcsActualPos` and `PushServoJ` protocol values are degrees.
@@ -57,9 +75,13 @@ The existing ROS adapter converts its published `/joint_states` values to
 radians, as ROS requires. The browser displays degrees and uses the same software
 limits from the Elfin5 xacro / existing adapter. `SafetyController` rejects
 non-finite and out-of-limit target values, then limits **each** joint change to
-`ELFIN_SERVO_MAX_STEP_DEG` per stream tick (default 1 degree); gripper placeholder
-steps are limited by `ELFIN_SERVO_MAX_GRIPPER_STEP_MM` (default 2 mm). The
-default stream is 25 Hz; configure `ELFIN_SERVO_HZ` from 20–30 Hz. The shared
+`ELFIN_SERVO_MAX_STEP_DEG` per stream tick (default 1 degree). Gripper commands
+are absolute millimetre targets: `0` is fully closed and `140` is fully open.
+The stub reports fake binary feedback `0` on close and changes feedback to `1`
+after 0.2 seconds when the 140 mm target is commanded. That delay is asynchronous
+and does not block joint streaming. Partial targets are accepted but have no
+simulated intermediate-position feedback. The default stream is 25 Hz; configure
+`ELFIN_SERVO_HZ` from 20–30 Hz. The shared
 watchdog defaults to 0.15 seconds (`ELFIN_SERVO_WATCHDOG_SEC`) and latches a
 software stop on stale targets. The controller's online servo mode also drops
 out if it misses more than two configured update cycles.
@@ -77,14 +99,15 @@ be ready to use the physical E-stop.
   per-tick clamping, watchdog, and software-stop latch.
 - `robot/camera_stub.py`: threaded top/wrist UVC RGB capture and MJPEG preview,
   targeting 30 FPS.
-- `robot/gripper_stub.py`: future 1-DoF gripper API. It is currently a command
-  placeholder, not physical hardware feedback or control.
+- `robot/gripper_stub.py`: 1-DoF millimetre command, debounced optional TCP
+  command callback, and delayed binary fake fully-open feedback.
 - `robot/elfin5_robot.py`: transport-independent LeRobot-shaped methods:
   `connect`, `get_observation`, `send_action`, and `disconnect`.
 - `web_test/`: FastAPI + WebSocket test UI. It calls only `Elfin5Robot`.
 
-The gripper action is currently stored by the stub and is **not sent** to
-Robotiq hardware. The camera layer captures the latest RGB images in background
+The gripper command is sent to Robotiq hardware only with the explicit
+`ELFIN_SERVO_ALLOW_GRIPPER=true` opt-in. The reported binary gripper state is
+always fake, not hardware feedback. The camera layer captures the latest RGB images in background
 threads and the web UI previews them as MJPEG. Its 30 FPS value is a requested
 target; actual frame rate depends on camera mode and USB bandwidth. The software
 joint limits are not a substitute for checking the real robot configuration,
@@ -119,9 +142,9 @@ state or robot connection.
 | `ELFIN_TCP_ROBOT_PORT` | `10003` | Controller TCP port |
 | `ELFIN_TCP_ROBOT_ID` | `0` | Robot index in controller protocol |
 | `ELFIN_SERVO_ALLOW_MOTION` | `false` | Explicitly permit ServoJ start |
+| `ELFIN_SERVO_ALLOW_GRIPPER` | `false` | Explicitly permit Robotiq TCP commands |
 | `ELFIN_SERVO_HZ` | `25` | Online update rate (20–30 Hz) |
 | `ELFIN_SERVO_MAX_STEP_DEG` | `1.0` | Maximum joint change per tick |
-| `ELFIN_SERVO_MAX_GRIPPER_STEP_MM` | `2.0` | Maximum stub change per tick |
 | `ELFIN_SERVO_WATCHDOG_SEC` | `0.15` | Maximum age of latest target |
 | `ELFIN_WEB_HOST` | `127.0.0.1` | Local server bind address |
 | `ELFIN_WEB_PORT` | `8080` | Local server port |

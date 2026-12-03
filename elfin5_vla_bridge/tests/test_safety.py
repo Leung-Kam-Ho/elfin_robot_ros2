@@ -78,11 +78,18 @@ def test_robot_send_action_accepts_absolute_target_but_only_moves_one_tick():
     )
     robot.connect()
     robot.start_streaming()
-    result = robot.send_action([3, 0, 0, 0, 0, 0, 30])
-    assert result == [0.25, 0, 0, 0, 0, 0, 2.0]
+    result = robot.send_action([3, 0, 0, 0, 0, 0, 140])
+    assert result == [0.25, 0, 0, 0, 0, 0, 140]
     assert transport.commands[-1] == [0.25, 0, 0, 0, 0, 0]
     robot.stop()
     robot.disconnect()
+
+
+def test_safety_rejects_gripper_position_outside_millimetre_range():
+    safety = SafetyController()
+    safety.initialize([0] * 6)
+    with pytest.raises(SafetyError, match="0..140 mm"):
+        safety.validate_target([0, 0, 0, 0, 0, 0, 140.1])
 
 
 def test_motion_is_disabled_by_default():

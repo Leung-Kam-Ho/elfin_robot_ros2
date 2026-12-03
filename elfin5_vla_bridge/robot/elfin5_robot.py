@@ -16,17 +16,26 @@ from .transport import ElfinTcpTransport
 class Elfin5Robot:
     """Robot API with absolute `[j1..j6, gripper]` targets.
 
-    Joint units are degrees at this API and gripper units are millimetres. The
-    TCP driver also uses degrees; ROS JointState is converted to radians only
-    when that existing adapter publishes it. `send_action` takes target values,
-    not deltas, and returns the per-call safety-limited target.
+    Joint units are degrees at this API. The absolute gripper command is in
+    millimetres (0=closed, 140=fully open), while its fake feedback is binary
+    (0=closed/not open, 1=fully open). The TCP driver also uses degrees; ROS
+    JointState is converted to radians only when that existing adapter publishes
+    it. `send_action` takes absolute targets, not deltas.
     """
 
     name = "elfin5"
-    action_features = {"dtype": "float32", "shape": (7,), "names": [*JOINT_NAMES, "gripper"]}
+    action_features = {
+        "dtype": "float32",
+        "shape": (7,),
+        "names": [*JOINT_NAMES, "gripper_position_mm"],
+    }
     observation_features = {
         "joints_deg": {"dtype": "float32", "shape": (6,), "names": list(JOINT_NAMES)},
-        "gripper_mm": {"dtype": "float32", "shape": (1,), "names": ["gripper"]},
+        "gripper_state": {
+            "dtype": "float32",
+            "shape": (1,),
+            "names": ["gripper_open"],
+        },
     }
 
     @classmethod
@@ -51,6 +60,9 @@ class Elfin5Robot:
         motion_allowed = os.environ.get("ELFIN_SERVO_ALLOW_MOTION", "false").lower() in (
             "1", "true", "yes", "on"
         )
+        gripper_allowed = os.environ.get(
+            "ELFIN_SERVO_ALLOW_GRIPPER", "false"
+        ).lower() in ("1", "true", "yes", "on")
         return cls(
             transport=ElfinTcpTransport(
                 host=os.environ.get("ELFIN_TCP_ROBOT_IP", "192.168.1.63"),
@@ -61,12 +73,10 @@ class Elfin5Robot:
             ),
             safety=SafetyController(
                 max_joint_step_deg=positive_float("ELFIN_SERVO_MAX_STEP_DEG", 1.0),
-                max_gripper_step_mm=positive_float(
-                    "ELFIN_SERVO_MAX_GRIPPER_STEP_MM", 2.0
-                ),
                 watchdog_sec=positive_float("ELFIN_SERVO_WATCHDOG_SEC", 0.15),
             ),
             camera=CameraStub.from_env(),
+            gripper_allowed=gripper_allowed,
             motion_allowed=motion_allowed,
             stream_hz=positive_float("ELFIN_SERVO_HZ", 25.0),
         )
@@ -78,6 +88,7 @@ class Elfin5Robot:
         camera: Optional[CameraStub] = None,
         gripper: Optional[GripperStub] = None,
         motion_allowed: bool = False,
+        gripper_allowed: bool = False,
         stream_hz: float = 25.0,
     ) -> None:
         if not math.isfinite(float(stream_hz)) or not 20.0 <= float(stream_hz) <= 30.0:
@@ -85,7 +96,11 @@ class Elfin5Robot:
         self.transport = transport or ElfinTcpTransport()
         self.safety = safety or SafetyController()
         self.camera = camera or CameraStub()
-        self.gripper = gripper or GripperStub()
+        self.gripper_allowed = bool(gripper_allowed)
+        gripper_command = (
+            self.transport.send_gripper_position_mm if self.gripper_allowed else None
+        )
+        self.gripper = gripper or GripperStub(command_callback=gripper_command)
         self.motion_allowed = bool(motion_allowed)
         self.stream_hz = float(stream_hz)
         self.connected = False
@@ -123,13 +138,21 @@ class Elfin5Robot:
         self._last_joint_deg = self.transport.read_joint_positions_deg()
         return {
             "joints_deg": list(self._last_joint_deg),
-            "gripper_mm": [self.gripper.get_position_mm()],
+            "gripper_state": [self.gripper.get_state()],
+            "gripper_target_mm": [self.gripper.get_target_mm()],
             "joint_names": list(JOINT_NAMES),
-            "units": {"joints": "degrees", "gripper": "millimetres"},
+            "units": {
+                "joints": "degrees",
+                "gripper_command": "millimetres (0=closed, 140=fully open)",
+                "gripper_feedback": "binary (0=closed/not open, 1=fully open)",
+            },
         }
 
     def get_camera_status(self) -> dict[str, dict]:
         return self.camera.status()
+
+    def get_gripper_status(self) -> dict[str, Any]:
+        return self.gripper.status()
 
     def camera_mjpeg_frames(self, name: str):
         """Yield encoded preview frames through the camera interface."""

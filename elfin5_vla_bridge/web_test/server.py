@@ -61,10 +61,12 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
             "estop_latched": driver.safety.estop_latched,
             "stream_hz": driver.stream_hz,
             "joint_units": "degrees",
-            "gripper_units": "millimetres",
+            "gripper_command_units": "millimetres (0=closed, 140=fully open)",
+            "gripper_feedback": "binary (0=closed/not open, 1=fully open)",
             "joint_limits_deg": JOINT_LIMITS_DEG,
-            "action_semantics": "absolute target [j1..j6 degrees, gripper mm]",
+            "action_semantics": "absolute target [j1..j6 degrees, gripper millimetres 0..140]",
             "cameras": driver.get_camera_status(),
+            "gripper": driver.get_gripper_status(),
         }
 
     @app.get("/camera/{name}.mjpeg")
@@ -170,6 +172,7 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
                         "type": "telemetry",
                         "observation": observation,
                         "cameras": driver.get_camera_status(),
+                        "gripper": driver.get_gripper_status(),
                         "streaming": driver.streaming,
                         "estop_latched": driver.safety.estop_latched,
                         "commanded_action": driver.safety.commanded_action,

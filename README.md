@@ -30,10 +30,11 @@ ELFIN_SERVO_ALLOW_MOTION=true uv run python -m elfin5_vla_bridge.web_test.server
 
 Open <http://127.0.0.1:8080/>. The app binds to localhost. Click **Connect
 (read-only)** to read robot state and start the camera captures; the wrist and
-top/scene previews are shown above the joint controls. See the bridge README for
-the action units, safety behavior, and configuration. Do not enable or move the
-arm unless you are at the robot with the workcell checked and physical E-stop
-within reach.
+top/scene previews are shown above the joint controls. Physical Robotiq commands
+have a separate opt-in, `ELFIN_SERVO_ALLOW_GRIPPER=true`, and are disabled by
+default. See the bridge README for action units, safety behavior, and
+configuration. Do not enable or move the arm or gripper unless you are at the
+robot with the workcell checked and physical E-stop within reach.
 
 On the current host, `/dev/video0` and `/dev/video2` are the image-capture
 interfaces; `/dev/video1` and `/dev/video3` are metadata interfaces, not image
