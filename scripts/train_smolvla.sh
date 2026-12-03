@@ -13,8 +13,11 @@ esac
 
 if [[ -z "${DATASET_ROOT:-}" ]]; then
   DATASET_ROOT=""
+  if [[ -d "$ROOT_DIR/data/elfin5-yellow-merged/meta/episodes" ]]; then
+    DATASET_ROOT="$ROOT_DIR/data/elfin5-yellow-merged"
+  fi
   for candidate in "$ROOT_DIR"/data/web-recordings/*; do
-    if [[ -d "$candidate/meta/episodes" && -f "$candidate/meta/info.json" ]]; then
+    if [[ -z "$DATASET_ROOT" && -d "$candidate/meta/episodes" && -f "$candidate/meta/info.json" ]]; then
       DATASET_ROOT="$candidate"
     fi
   done
@@ -32,6 +35,8 @@ if [[ -z "${DATASET_REPO_ID:-}" ]]; then
   dataset_name="$(basename "$DATASET_ROOT")"
   if [[ "$DATASET_ROOT" == */data/web-recordings/* ]]; then
     DATASET_REPO_ID="local/elfin5-web-${dataset_name}"
+  elif [[ "$dataset_name" == "elfin5-yellow-merged" ]]; then
+    DATASET_REPO_ID="local/elfin5-yellow-merged"
   elif [[ "$dataset_name" == "elfin5-pilot" ]]; then
     DATASET_REPO_ID="local/elfin5-pilot"
   else

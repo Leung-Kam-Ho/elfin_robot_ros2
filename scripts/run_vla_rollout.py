@@ -43,6 +43,8 @@ def _infer_repo_id(root: Path, supplied: str | None) -> str:
     name = root.name
     if re.fullmatch(r"\d{8}_\d{6}_\d+", name):
         return f"local/elfin5-web-{name}"
+    if name == "elfin5-yellow-merged":
+        return "local/elfin5-yellow-merged"
     if name == "elfin5-pilot":
         return "local/elfin5-pilot"
     raise ValueError("Pass --dataset-repo-id for this dataset root")

@@ -20,6 +20,8 @@ def infer_repo_id(root: Path) -> str:
     stamp = root.name
     if re.fullmatch(r"\d{8}_\d{6}_\d+", stamp):
         return f"local/elfin5-web-{stamp}"
+    if root.name == "elfin5-yellow-merged":
+        return "local/elfin5-yellow-merged"
     if root.name == "elfin5-pilot":
         return "local/elfin5-pilot"
     raise ValueError(

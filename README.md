@@ -99,12 +99,31 @@ root, install/update it once:
 uv sync --project lerobot_robot_elfin5 --python 3.12
 ```
 
-Set the root printed by the web UI when you clicked **Finish dataset**. The
-dataset ID for the web recorder is derived from its timestamped folder name:
+LeRobot 0.7.0 training consumes one dataset root. Because your same-task
+recordings are in three folders, first combine them into a new dataset (the
+source folders remain unchanged):
 
 ```sh
-export DATASET_ROOT="$PWD/data/web-recordings/<timestamp-folder>"
-export DATASET_REPO_ID="local/elfin5-web-$(basename "$DATASET_ROOT")"
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python scripts/merge_elfin5_datasets.py \
+  --output-root "$PWD/data/elfin5-yellow-merged" \
+  --repo-id local/elfin5-yellow-merged
+```
+
+The merge helper validates FPS/schema/task labels, then verifies each source is
+readable. One source currently reports 7 episodes in `info.json` but has only 6
+episode-index rows; its saved trailing episode data and video are checked and
+the missing row is reconstructed in a temporary copy before merging. Originals
+are not modified. The expected merged result is **25 episodes / 10,887 frames**
+at 15 FPS. The recovered row has no per-episode image-stat entry; dataset-level
+statistics are retained.
+
+Set the merged root and local repo ID:
+
+```sh
+export DATASET_ROOT="$PWD/data/elfin5-yellow-merged"
+export DATASET_REPO_ID="local/elfin5-yellow-merged"
+export VLA_TASK="Move the yellow object from the mat to the paper"
 ```
 
 Validate the finalized dataset (15 FPS, raw seven-float state/action vectors,
@@ -149,7 +168,7 @@ PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
   --checkpoint "$VLA_CHECKPOINT" \
   --dataset-root "$DATASET_ROOT" \
   --dataset-repo-id "$DATASET_REPO_ID" \
-  --task "YOUR_TASK_INSTRUCTION" \
+  --task "$VLA_TASK" \
   --duration-sec 10
 ```
 
@@ -167,13 +186,20 @@ PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
   --checkpoint "$VLA_CHECKPOINT" \
   --dataset-root "$DATASET_ROOT" \
   --dataset-repo-id "$DATASET_REPO_ID" \
-  --task "YOUR_TASK_INSTRUCTION" \
+  --task "$VLA_TASK" \
   --enable-motion --duration-sec 30
 ```
 
-Alternatively, `scripts/lerobot_rollout_elfin5.sh --enable-motion` wraps
-LeRobot's standard 15 Hz RTC rollout CLI; set `VLA_CHECKPOINT` and `VLA_TASK`
-first. Both live paths require explicit confirmation and the bridge motion gate.
+Alternatively, the guarded standard CLI wrapper runs LeRobot's 15 Hz RTC rollout:
+
+```sh
+VLA_CHECKPOINT="$VLA_CHECKPOINT" VLA_TASK="$VLA_TASK" \
+  ROLLOUT_DURATION=30 scripts/lerobot_rollout_elfin5.sh --enable-motion
+```
+
+It also asks the Elfin plugin's `RECORD` confirmation before starting ServoJ.
+Stop the web server and any other robot client before either rollout. Both live
+paths require explicit confirmation and the bridge motion gate.
 The web recorder's gripper value remains a command echo, not physical position
 feedback; review the action/state semantics before deploying a trained policy.
 
