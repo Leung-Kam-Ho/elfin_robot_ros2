@@ -10,10 +10,12 @@ dependencies = [
     "opencv-python-headless>=5.1.0.95",
     "fastapi>=0.110,<0.116",
     "uvicorn[standard]>=0.27,<0.35",
+    "python-dotenv>=1.0,<2",
 ]
 
 [project.scripts]
 elfin = "elfin_dev_tools.cli:main"
+elfin5-teleop-keyboard = "elfin5_vla_bridge.teleop.keyboard:main"
 
 [build-system]
 requires = ["hatchling"]

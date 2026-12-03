@@ -5,12 +5,24 @@ from __future__ import annotations
 import math
 import os
 import threading
+from pathlib import Path
 from typing import Any, Optional, Sequence
+
+from dotenv import load_dotenv
 
 from .camera_stub import CameraStub
 from .gripper_stub import GripperStub
 from .safety import JOINT_NAMES, SafetyController, SafetyError
 from .transport import ElfinTcpTransport
+from elfin5_vla_bridge.rates import (
+    CAMERA_FPS,
+    CAMERA_HEIGHT,
+    CAMERA_WIDTH,
+    CONTROL_HZ,
+    DEFAULT_JOINT_STEP_DEG_AT_REFERENCE_HZ,
+    REFERENCE_CONTROL_HZ,
+    DEFAULT_WATCHDOG_SEC,
+)
 
 
 class Elfin5Robot:
@@ -25,17 +37,14 @@ class Elfin5Robot:
 
     name = "elfin5"
     action_features = {
-        "dtype": "float32",
-        "shape": (7,),
-        "names": [*JOINT_NAMES, "gripper_position_mm"],
+        **{joint: float for joint in JOINT_NAMES},
+        "gripper_pos_mm": float,
     }
     observation_features = {
-        "joints_deg": {"dtype": "float32", "shape": (6,), "names": list(JOINT_NAMES)},
-        "gripper_state": {
-            "dtype": "float32",
-            "shape": (1,),
-            "names": ["gripper_open"],
-        },
+        **{joint: float for joint in JOINT_NAMES},
+        "gripper_pos_mm": float,
+        "top": (CAMERA_HEIGHT, CAMERA_WIDTH, 3),
+        "wrist": (CAMERA_HEIGHT, CAMERA_WIDTH, 3),
     }
 
     @classmethod
@@ -45,6 +54,11 @@ class Elfin5Robot:
         Kept in the robot layer so web routes do not need to know about the
         concrete transport or protocol configuration.
         """
+
+        # uv/ordinary Python processes do not source Compose's .env file. Load
+        # this repo's config explicitly; real shell environment values win.
+        repo_root = Path(__file__).resolve().parents[2]
+        load_dotenv(repo_root / ".env", override=False)
 
         def positive_float(name: str, default: float) -> float:
             raw = os.environ.get(name)
@@ -56,6 +70,14 @@ class Elfin5Robot:
         def integer(name: str, default: int) -> int:
             raw = os.environ.get(name)
             return default if raw is None or raw == "" else int(raw)
+
+        stream_hz = positive_float("ELFIN_SERVO_HZ", CONTROL_HZ)
+        if not math.isclose(stream_hz, CONTROL_HZ, rel_tol=0.0, abs_tol=1e-6):
+            raise ValueError(f"ELFIN_SERVO_HZ is standardized at {CONTROL_HZ:g} Hz")
+        reference_step_deg = positive_float(
+            "ELFIN_SERVO_MAX_STEP_DEG", DEFAULT_JOINT_STEP_DEG_AT_REFERENCE_HZ
+        )
+        scaled_step_deg = reference_step_deg * REFERENCE_CONTROL_HZ / CONTROL_HZ
 
         motion_allowed = os.environ.get("ELFIN_SERVO_ALLOW_MOTION", "false").lower() in (
             "1", "true", "yes", "on"
@@ -72,13 +94,13 @@ class Elfin5Robot:
                 response_timeout=positive_float("ELFIN_TCP_RESPONSE_TIMEOUT_SEC", 0.25),
             ),
             safety=SafetyController(
-                max_joint_step_deg=positive_float("ELFIN_SERVO_MAX_STEP_DEG", 1.0),
-                watchdog_sec=positive_float("ELFIN_SERVO_WATCHDOG_SEC", 0.15),
+                max_joint_step_deg=scaled_step_deg,
+                watchdog_sec=positive_float("ELFIN_SERVO_WATCHDOG_SEC", DEFAULT_WATCHDOG_SEC),
             ),
             camera=CameraStub.from_env(),
             gripper_allowed=gripper_allowed,
             motion_allowed=motion_allowed,
-            stream_hz=positive_float("ELFIN_SERVO_HZ", 25.0),
+            stream_hz=stream_hz,
         )
 
     def __init__(
@@ -89,10 +111,12 @@ class Elfin5Robot:
         gripper: Optional[GripperStub] = None,
         motion_allowed: bool = False,
         gripper_allowed: bool = False,
-        stream_hz: float = 25.0,
+        stream_hz: float = CONTROL_HZ,
     ) -> None:
-        if not math.isfinite(float(stream_hz)) or not 20.0 <= float(stream_hz) <= 30.0:
-            raise ValueError("stream_hz must be between 20 and 30 Hz")
+        if not math.isfinite(float(stream_hz)) or not math.isclose(
+            float(stream_hz), CONTROL_HZ, rel_tol=0.0, abs_tol=1e-6
+        ):
+            raise ValueError(f"stream_hz is standardized at {CONTROL_HZ:g} Hz")
         self.transport = transport or ElfinTcpTransport()
         self.safety = safety or SafetyController()
         self.camera = camera or CameraStub()
@@ -126,11 +150,20 @@ class Elfin5Robot:
 
     def get_observation(self) -> dict[str, Any]:
         self._require_connected()
-        observation = self.get_telemetry()
-        observation["cameras"] = {
-            name: self.camera.read(name).rgb for name in self.camera.camera_names
+        telemetry = self.get_telemetry()
+        observation = {
+            joint: float(position)
+            for joint, position in zip(JOINT_NAMES, telemetry["joints_deg"])
         }
+        observation["gripper_pos_mm"] = float(telemetry["gripper_target_mm"][0])
+        for name in self.camera.camera_names:
+            observation[name] = self.camera.read(name).rgb
         return observation
+
+    @staticmethod
+    def state_vector(observation: dict[str, Any]) -> list[float]:
+        """Return `[j1..j6, gripper_pos_mm]` in the documented raw units."""
+        return [float(observation[name]) for name in (*JOINT_NAMES, "gripper_pos_mm")]
 
     def get_telemetry(self) -> dict[str, Any]:
         """Return lightweight robot telemetry without copying camera images."""
@@ -144,7 +177,7 @@ class Elfin5Robot:
             "units": {
                 "joints": "degrees",
                 "gripper_command": "millimetres (0=closed, 140=fully open)",
-                "gripper_feedback": "binary (0=closed/not open, 1=fully open)",
+                "gripper_feedback": "normalized position [0, 1]",
             },
         }
 
@@ -153,6 +186,24 @@ class Elfin5Robot:
 
     def get_gripper_status(self) -> dict[str, Any]:
         return self.gripper.status()
+
+    def command_gripper_position_mm(self, position_mm: float) -> dict[str, Any]:
+        """Set a gripper target independently of arm ServoJ streaming."""
+        self._require_connected()
+        if self.streaming and self.gripper.hardware_enabled:
+            raise RuntimeError(
+                "Stop ServoJ streaming before commanding the physical gripper"
+            )
+        if self._last_joint_deg is None:
+            self._last_joint_deg = self.transport.read_joint_positions_deg()
+        self.safety.validate_target([*self._last_joint_deg, float(position_mm)])
+        self.gripper.send_position_mm(position_mm)
+        return self.gripper.status()
+
+    def read_gripper_moving(self) -> bool:
+        """Read Robotiq busy status (not measured position)."""
+        self._require_connected()
+        return self.transport.read_gripper_moving()
 
     def camera_mjpeg_frames(self, name: str):
         """Yield encoded preview frames through the camera interface."""
@@ -171,13 +222,17 @@ class Elfin5Robot:
             if self.streaming:
                 return
             try:
+                # Preserve the last gripper target across a stop/restart cycle.
+                hold_action = list(self._last_action)
+                hold_action[6] = self.gripper.get_target_mm()
                 self.transport.start_servo(
                     period_sec=1.0 / self.stream_hz, lookahead_sec=0.1
                 )
                 # Seed the online controller with the measured current pose as a hold.
-                assert self._last_action is not None
-                self.transport.push_servo_j(self._last_action[:6])
-                self.safety.note_action(self._last_action)
+                self.transport.push_servo_j(hold_action[:6])
+                self.safety.note_action(hold_action)
+                self._target_action = list(hold_action)
+                self._last_action = list(hold_action)
                 self.streaming = True
             except Exception:
                 self.stop(latch=True)
@@ -189,7 +244,8 @@ class Elfin5Robot:
             self._require_connected()
             if not self.streaming:
                 raise RuntimeError("Streaming is not enabled")
-            self._target_action = self.safety.note_action(action)
+            target = self.safety.validate_target(action)
+            self._target_action = self.safety.note_action(target)
             return list(self._target_action)
 
     def stream_tick(self) -> list[float]:
@@ -206,11 +262,12 @@ class Elfin5Robot:
             limited = self.safety.step_toward(self._target_action)
             try:
                 self.transport.push_servo_j(limited[:6])
+                # Dispatch one action vector in order: joints first, followed
+                # by a changed gripper target on the same TCP session.
+                self.gripper.send_position_mm(limited[6])
             except Exception:
                 self.stop(latch=True)
                 raise
-            # Stub remains deliberately isolated from physical gripper I/O.
-            self.gripper.send_position_mm(limited[6])
             self._last_action = limited
             return list(limited)
 

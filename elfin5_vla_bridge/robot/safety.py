@@ -6,6 +6,8 @@ import math
 import time
 from typing import Sequence
 
+from elfin5_vla_bridge.rates import DEFAULT_JOINT_STEP_DEG, DEFAULT_WATCHDOG_SEC
+
 
 JOINT_NAMES = tuple(f"j{index}" for index in range(1, 7))
 JOINT_LIMITS_DEG = (
@@ -33,8 +35,8 @@ class SafetyController:
 
     def __init__(
         self,
-        max_joint_step_deg: float = 1.0,
-        watchdog_sec: float = 0.15,
+        max_joint_step_deg: float = DEFAULT_JOINT_STEP_DEG,
+        watchdog_sec: float = DEFAULT_WATCHDOG_SEC,
     ) -> None:
         for name, value in (
             ("max_joint_step_deg", max_joint_step_deg),

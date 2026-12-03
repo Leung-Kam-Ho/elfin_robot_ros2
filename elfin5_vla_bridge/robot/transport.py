@@ -20,6 +20,7 @@ try:
         HansRobotTcpClient,
         ProtocolError,
         format_robotiq_command,
+        parse_robotiq_moving,
     )
 except ModuleNotFoundError:
     _repo_root = Path(__file__).resolve().parents[2]
@@ -30,6 +31,7 @@ except ModuleNotFoundError:
         HansRobotTcpClient,
         ProtocolError,
         format_robotiq_command,
+        parse_robotiq_moving,
     )
 
 
@@ -133,6 +135,12 @@ class ElfinTcpTransport:
         if not self._connected:
             raise RuntimeError("Transport is not connected")
         self.client.request(format_robotiq_command(position_mm, speed_mm_s, force))
+
+    def read_gripper_moving(self) -> bool:
+        """Read Robotiq busy state; this is not gripper position feedback."""
+        if not self._connected:
+            raise RuntimeError("Transport is not connected")
+        return parse_robotiq_moving(self.client.request("RobotiqStatus,;"))
 
     def stop(self) -> None:
         """Request a controller stop; this is not a certified physical E-stop."""

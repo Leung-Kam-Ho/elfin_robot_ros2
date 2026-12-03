@@ -22,6 +22,14 @@
     .camera img { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #050607; border-radius: 5px; }
     .camera figcaption { display: flex; justify-content: space-between; margin-bottom: 8px; }
     .camera-status { color: #aab6c2; font-size: .85rem; }
+    .action-card { border: 1px solid #356a9a; background: #142433; border-radius: 8px; padding: 14px; margin: 18px 0; }
+    .action-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+    .action-heading span { color: #aab6c2; font-size: .9rem; }
+    .action-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 8px; margin-bottom: 12px; }
+    .action-value { background: #101a23; border-radius: 5px; padding: 8px; }
+    .action-value span { display: block; color: #aab6c2; font-size: .8rem; }
+    .action-value strong { font-family: ui-monospace, monospace; }
+    #action-vector { display: block; overflow-wrap: anywhere; color: #9cdbff; font-family: ui-monospace, monospace; }
     .joint header { display: flex; justify-content: space-between; font-weight: 700; }
     input[type=range] { width: 100%; margin: 12px 0 4px; accent-color: #59a8ec; }
     .reading { color: #aab6c2; font-size: .9rem; display: flex; justify-content: space-between; }
@@ -37,7 +45,7 @@
     <span class="pill" id="connection">Disconnected</span>
     <span class="pill" id="motion">Motion disabled</span>
     <span class="pill" id="gripper-mode">Gripper: fake only</span>
-    <span class="pill">Stream: <span id="rate">25</span> Hz</span>
+    <span class="pill">Stream: <span id="rate">15</span> Hz</span>
     <span class="pill">Units: joints ° · gripper mm (0 closed / 140 open)</span>
   </div>
   <div class="controls">
@@ -47,6 +55,7 @@
     <button id="stop" class="stop">SOFTWARE STOP</button>
     <button id="reset" class="reset">Reset software stop</button>
   </div>
+  <p class="fineprint">Keyboard jogs: <code>1/q</code> J1, <code>2/w</code> J2, <code>3/e</code> J3, <code>4/r</code> J4, <code>5/t</code> J5, <code>6/y</code> J6; <code>[</code>/<code>]</code> gripper −/+5 mm; <code>0</code> hold measured pose; <code>Space</code> software stop. Focus a slider to use its native keys instead.</p>
   <p id="message" role="status"></p>
   <div class="camera-grid">
     <figure class="camera">
@@ -58,19 +67,39 @@
       <img src="/camera/top.mjpeg" alt="Top scene camera preview">
     </figure>
   </div>
+  <section class="action-card" aria-live="polite">
+    <div class="action-heading">
+      <strong>VLA action input · slider stand-in</strong>
+      <span>Absolute target · joints ° · gripper mm</span>
+    </div>
+    <div class="action-values" id="action-values"></div>
+    <code id="action-vector">[0, 0, 0, 0, 0, 0, 0]</code>
+  </section>
   <div class="grid" id="sliders"></div>
-  <p class="fineprint">The seven values are <code>absolute target [j1, j2, j3, j4, j5, j6, gripper_position_mm]</code>, not deltas. Joint targets are in degrees and checked against Elfin5 software limits. The gripper command is in millimetres: <strong>0 = fully closed, 140 = fully open</strong>. Fake feedback is binary (0=closed/not open, 1=fully open); it changes to 1 after a simulated 0.2-second delay when the 140 mm target is commanded. Partial targets have no simulated position feedback. No gripper hardware is commanded or measured. Camera previews and observations are RGB at a 30 FPS target. Closing this control session triggers a latched software stop.</p>
+  <p class="fineprint">Each action is <code>[j1, j2, j3, j4, j5, j6, gripper_position_mm]</code>, with absolute joint targets in degrees and gripper target in millimetres (0 closed, 140 open). Every 15 Hz stream tick sends joints first, then a changed gripper target. Fake feedback is normalized to 0.0–1.0 and updates immediately after command acceptance; it is not sensor feedback. Camera previews and observations are RGB at a 15 FPS target. Closing this control session triggers a latched software stop.</p>
   <script>
     const limits = [[-180,180],[-134.6,134.6],[-149.5,149.5],[-180,180],[-146.7,146.7],[-180,180],[0,140]];
     const names = ['j1','j2','j3','j4','j5','j6','gripper'];
     const target = Array(7).fill(0);
+    const measured = Array(7).fill(0);
     const sliders = document.getElementById('sliders');
     let ws = null, connected = false, streaming = false, motionAllowed = false, socketReady = false, stopLatched = false;
     const inputs = [];
+    function renderAction() {
+      const values = document.getElementById('action-values');
+      values.replaceChildren();
+      names.forEach((name, i) => {
+        const unit = i === 6 ? 'mm' : '°';
+        const item = document.createElement('div'); item.className = 'action-value';
+        item.innerHTML = `<span>${name} · ${unit}</span><strong>${Number(target[i]).toFixed(i === 6 ? 1 : 2)}</strong>`;
+        values.append(item);
+      });
+      document.getElementById('action-vector').textContent = JSON.stringify(target.map(Number));
+    }
     names.forEach((name, i) => {
       const card = document.createElement('section'); card.className = 'joint';
       const unit = i === 6 ? 'mm' : '°';
-      const current = i === 6 ? 'Fake feedback: Closed (0)' : `— ${unit}`;
+      const current = i === 6 ? 'Fake normalized feedback: 0.00' : `— ${unit}`;
       const step = i === 6 ? '1' : '0.1';
       const display = `0 ${unit}`;
       card.innerHTML = `<header><span>${i === 6 ? 'gripper position target' : name}</span><span id="current-${i}">${current}</span></header><input aria-label="${name} target" type="range" min="${limits[i][0]}" max="${limits[i][1]}" step="${step}" value="0"><div class="reading"><span>target</span><span id="target-${i}">${display}</span></div>`;
@@ -78,9 +107,22 @@
       input.addEventListener('input', () => {
         target[i] = Number(input.value);
         document.getElementById(`target-${i}`).textContent = `${target[i].toFixed(1)} ${unit}`;
+        renderAction();
+      });
+      if (i === 6) input.addEventListener('change', async () => {
+        if (streaming) {
+          msg(`Gripper target ${target[6]} mm will be sent with the next joint action.`);
+          return;
+        }
+        try {
+          const result = await request('/api/gripper', {position_mm: target[6]});
+          const mode = result.hardware_enabled ? 'TCP command sent' : 'fake-only mode; no hardware command sent';
+          msg(`Gripper target ${target[6]} mm: ${mode}.`);
+        } catch (e) { msg(`Gripper command failed: ${e.message}`); }
       });
       sliders.append(card);
     });
+    renderAction();
     const msg = text => { document.getElementById('message').textContent = text || ''; };
     const request = async (path, body) => {
       const response = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body || {})});
@@ -98,11 +140,43 @@
       document.getElementById('connect').disabled = connected;
       document.getElementById('enable').disabled = !connected || !motionAllowed || !socketReady || streaming || stopLatched;
     }
+    function setTarget(index, value) {
+      target[index] = Math.max(limits[index][0], Math.min(limits[index][1], value));
+      inputs[index].value = target[index];
+      const unit = index === 6 ? 'mm' : '°';
+      document.getElementById(`target-${index}`).textContent = `${target[index].toFixed(1)} ${unit}`;
+      renderAction();
+    }
+    window.addEventListener('keydown', async event => {
+      if (event.target instanceof HTMLElement && event.target.matches('input, textarea, select, button')) return;
+      if (event.code === 'Space') {
+        event.preventDefault();
+        try { await request('/api/stop'); streaming = false; await refreshStatus(); msg('Software stop requested.'); }
+        catch (e) { msg(`Stop request error: ${e.message}`); }
+        return;
+      }
+      const key = event.key.toLowerCase();
+      const jogs = {'1':[0,1], 'q':[0,-1], '2':[1,1], 'w':[1,-1], '3':[2,1], 'e':[2,-1], '4':[3,1], 'r':[3,-1], '5':[4,1], 't':[4,-1], '6':[5,1], 'y':[5,-1]};
+      if (jogs[key]) {
+        event.preventDefault();
+        const [index, direction] = jogs[key];
+        setTarget(index, target[index] + direction * 1.0);
+      } else if (key === '[' || key === ']') {
+        event.preventDefault();
+        setTarget(6, target[6] + (key === '[' ? -5 : 5));
+      } else if (key === '0' && connected) {
+        event.preventDefault();
+        measured.forEach((value, index) => setTarget(index, value));
+        msg('Targets set to latest measured pose.');
+      }
+    });
     document.getElementById('connect').onclick = async () => {
       msg('Connecting and reading state; no motion command is sent…');
       try {
         const result = await request('/api/connect');
-        result.joints_deg.forEach((v, i) => { target[i] = v; inputs[i].value = v; document.getElementById(`target-${i}`).textContent = `${v.toFixed(1)} °`; });
+        result.joints_deg.forEach((v, i) => { measured[i] = v; setTarget(i, v); });
+        measured[6] = result.gripper_target_mm;
+        setTarget(6, result.gripper_target_mm);
         await refreshStatus(); startSocket(); msg('Connected. Robot remains read-only until explicitly enabled.');
       } catch (e) { msg(e.message); }
     };
@@ -127,9 +201,10 @@
       ws.onmessage = event => {
         const data = JSON.parse(event.data);
         if (data.type === 'telemetry') {
-          data.observation.joints_deg.forEach((v, i) => { document.getElementById(`current-${i}`).textContent = `${v.toFixed(2)} °`; });
-          const gripper = data.observation.gripper_state[0] === 1 ? 'Open (1)' : 'Closed (0)';
-          document.getElementById('current-6').textContent = `Fake feedback: ${gripper}`;
+          data.observation.joints_deg.forEach((v, i) => { measured[i] = v; document.getElementById(`current-${i}`).textContent = `${v.toFixed(2)} °`; });
+          const gripper = Number(data.observation.gripper_state[0]);
+          measured[6] = data.observation.gripper_target_mm[0];
+          document.getElementById('current-6').textContent = `Fake normalized feedback: ${gripper.toFixed(2)}`;
           Object.entries(data.cameras || {}).forEach(([name, camera]) => {
             const label = camera.last_error ? `Unavailable: ${camera.last_error}` : (camera.frames ? `${camera.frames} frames · ${camera.last_frame_age_sec}s old` : 'Waiting for first frame');
             document.getElementById(`status-${name}`).textContent = label;
@@ -144,9 +219,8 @@
       ws.onclose = () => { socketReady = false; streaming = false; refreshStatus(); };
       ws.onerror = () => msg('WebSocket connection error');
     }
-    // Keep an absolute target alive at 20 Hz. The server independently emits
-    // the configured 20–30 Hz stream and trips its watchdog if this stops.
-    setInterval(() => { if (ws && ws.readyState === WebSocket.OPEN && streaming) ws.send(JSON.stringify({type:'action', action:target})); }, 50);
+    // Keep an absolute target alive at the shared 15 Hz control/recording rate.
+    setInterval(() => { if (ws && ws.readyState === WebSocket.OPEN && streaming) ws.send(JSON.stringify({type:'action', action:target})); }, 1000 / 15);
     refreshStatus().catch(e => msg(e.message));
   </script>
 </body>

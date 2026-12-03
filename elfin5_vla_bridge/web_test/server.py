@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from elfin5_vla_bridge.robot.elfin5_robot import Elfin5Robot
-from elfin5_vla_bridge.robot.safety import JOINT_LIMITS_DEG, SafetyError
+from elfin5_vla_bridge.robot.safety import JOINT_LIMITS_DEG, JOINT_NAMES, SafetyError
 
 
 def _env_int(name: str, default: int) -> int:
@@ -50,7 +50,10 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
 
     @app.get("/")
     async def index() -> FileResponse:
-        return FileResponse(Path(__file__).with_name("index.html"))
+        return FileResponse(
+            Path(__file__).with_name("index.html"),
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/status")
     async def status() -> dict[str, Any]:
@@ -62,7 +65,7 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
             "stream_hz": driver.stream_hz,
             "joint_units": "degrees",
             "gripper_command_units": "millimetres (0=closed, 140=fully open)",
-            "gripper_feedback": "binary (0=closed/not open, 1=fully open)",
+            "gripper_feedback": "normalized position [0, 1]",
             "joint_limits_deg": JOINT_LIMITS_DEG,
             "action_semantics": "absolute target [j1..j6 degrees, gripper millimetres 0..140]",
             "cameras": driver.get_camera_status(),
@@ -85,7 +88,8 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
             observation = await run_in_threadpool(driver.connect)
             return {
                 "connected": True,
-                "joints_deg": observation["joints_deg"],
+                "joints_deg": [observation[name] for name in JOINT_NAMES],
+                "gripper_target_mm": observation["gripper_pos_mm"],
                 "cameras": driver.get_camera_status(),
             }
         except Exception as exc:
@@ -116,6 +120,27 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
         except Exception as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    @app.post("/api/gripper")
+    async def command_gripper(payload: dict[str, Any]) -> dict[str, Any]:
+        if not driver.connected:
+            raise HTTPException(status_code=409, detail="Connect to the robot first")
+        if driver.streaming:
+            raise HTTPException(
+                status_code=409,
+                detail="ServoJ is active; use the full joint-plus-gripper action stream",
+            )
+        try:
+            gripper = await run_in_threadpool(
+                driver.command_gripper_position_mm, payload.get("position_mm")
+            )
+            return gripper
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
     @app.post("/api/stop")
     async def stop() -> dict[str, Any]:
         try:
@@ -141,17 +166,59 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
         await websocket.accept()
         period = 1.0 / driver.stream_hz
         last_read = 0.0
+        latest_messages: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=1)
+
+        async def receive_latest() -> None:
+            """Keep only the newest pending action while TCP calls are busy."""
+            try:
+                while True:
+                    message = await websocket.receive_json()
+                    if latest_messages.full():
+                        try:
+                            latest_messages.get_nowait()
+                        except asyncio.QueueEmpty:
+                            pass
+                    latest_messages.put_nowait(message)
+            except WebSocketDisconnect:
+                if latest_messages.full():
+                    try:
+                        latest_messages.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                latest_messages.put_nowait(None)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if latest_messages.full():
+                    try:
+                        latest_messages.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                latest_messages.put_nowait({"_reader_error": str(exc)})
+
+        receiver = asyncio.create_task(receive_latest())
         try:
             await websocket.send_json({"type": "status", "status": await status()})
             while True:
                 started = time.monotonic()
+                timed_out = False
                 try:
-                    message = await asyncio.wait_for(websocket.receive_json(), timeout=period)
+                    message = await asyncio.wait_for(latest_messages.get(), timeout=period)
                 except asyncio.TimeoutError:
                     message = None
+                    timed_out = True
+                # Drain anything already buffered. The last received action is
+                # the only one applied; stale gripper targets are discarded.
+                while not latest_messages.empty():
+                    message = latest_messages.get_nowait()
+                if message is None:
+                    if not timed_out:
+                        break
                 if message is not None:
                     if not isinstance(message, dict):
                         raise SafetyError("WebSocket messages must be JSON objects")
+                    if "_reader_error" in message:
+                        raise RuntimeError(message["_reader_error"])
                     if message.get("type") == "action":
                         if not driver.streaming:
                             raise SafetyError("Enable ServoJ streaming before sending targets")
@@ -165,7 +232,7 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
                 # Poll actual joints at 5 Hz while the command stream runs. The
                 # transport serializes each TCP request; this is intentionally
                 # a test interface, not a hard-real-time servo controller.
-                if driver.connected and time.monotonic() - last_read >= 0.2:
+                if driver.connected and time.monotonic() - last_read >= period:
                     observation = await run_in_threadpool(driver.get_telemetry)
                     last_read = time.monotonic()
                     telemetry = {
@@ -189,6 +256,11 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
             except Exception:
                 pass
         finally:
+            receiver.cancel()
+            try:
+                await receiver
+            except asyncio.CancelledError:
+                pass
             if driver.streaming:
                 try:
                     await run_in_threadpool(driver.stop, True)
@@ -215,7 +287,15 @@ def main() -> None:
             "Refusing non-local bind; set ELFIN_WEB_ALLOW_REMOTE=true only on a trusted network"
         )
     port = _env_int("ELFIN_WEB_PORT", 8080)
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    # MJPEG and WebSocket responses are long-lived; bound shutdown wait so one
+    # Ctrl+C can close them cleanly without requiring a second interrupt.
+    uvicorn.run(
+        app,
+        host=host,
+        port=port,
+        log_level="info",
+        timeout_graceful_shutdown=5,
+    )
 
 
 if __name__ == "__main__":

@@ -15,6 +15,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, Optional
 
+from elfin5_vla_bridge.rates import CAMERA_FPS, CAMERA_HEIGHT, CAMERA_WIDTH
+
 os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
 
 import cv2
@@ -22,9 +24,9 @@ import cv2
 
 LOGGER = logging.getLogger(__name__)
 CAMERA_NAMES = ("top", "wrist")
-TARGET_FPS = 30
-DEFAULT_WIDTH = 640
-DEFAULT_HEIGHT = 480
+TARGET_FPS = CAMERA_FPS
+DEFAULT_WIDTH = CAMERA_WIDTH
+DEFAULT_HEIGHT = CAMERA_HEIGHT
 DEFAULT_JPEG_QUALITY = 80
 RESTART_DELAY_SEC = 2.0
 READ_RETRY_DELAY_SEC = 0.05
@@ -184,6 +186,8 @@ class _CameraWorker:
                         continue
 
                     failures = 0
+                    if bgr.shape[1] != self.width or bgr.shape[0] != self.height:
+                        bgr = self.cv2.resize(bgr, (self.width, self.height))
                     rgb = self.cv2.cvtColor(bgr, self.cv2.COLOR_BGR2RGB)
                     with self._condition:
                         self._frame = rgb
@@ -238,8 +242,8 @@ class CameraStub:
     """Two-camera RGB interface used by ``Elfin5Robot``.
 
     Despite the legacy ``Stub`` name, this now captures actual UVC cameras.
-    `read()` returns the latest RGB NumPy array (or ``None`` until a frame is
-    available). Camera workers target 30 FPS and reconnect if capture fails.
+    `read()` returns the latest 640x480 RGB uint8 frame (or ``None`` until a
+    frame is available). Workers target 15 FPS and reconnect on capture failure.
     """
 
     camera_names = CAMERA_NAMES
@@ -256,8 +260,10 @@ class CameraStub:
     ) -> None:
         if set(devices or CAMERA_NAMES) - set(CAMERA_NAMES):
             raise ValueError("Camera device names must be 'top' and/or 'wrist'")
-        if width <= 0 or height <= 0 or fps <= 0:
-            raise ValueError("Camera width, height, and FPS must be positive")
+        if (width, height, fps) != (CAMERA_WIDTH, CAMERA_HEIGHT, CAMERA_FPS):
+            raise ValueError(
+                f"Camera mode is standardized at {CAMERA_WIDTH}x{CAMERA_HEIGHT}@{CAMERA_FPS}"
+            )
         if not 1 <= jpeg_quality <= 100:
             raise ValueError("JPEG quality must be in 1..100")
         self.width = int(width)

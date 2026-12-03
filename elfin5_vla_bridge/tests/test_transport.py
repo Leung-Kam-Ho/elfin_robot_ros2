@@ -38,3 +38,12 @@ def test_transport_rejects_negative_robot_index():
         assert "non-negative" in str(exc)
     else:
         raise AssertionError("negative robot id was accepted")
+
+
+def test_transport_sends_existing_robotiq_tcp_command():
+    client = ProtocolClient()
+    transport = ElfinTcpTransport(client=client)
+    transport.connect()
+    transport.send_gripper_position_mm(140)
+
+    assert "SetRobotiq,140,250,10,;" in client.commands

@@ -32,7 +32,8 @@ Open <http://127.0.0.1:8080/>. The app binds to localhost. Click **Connect
 (read-only)** to read robot state and start the camera captures; the wrist and
 top/scene previews are shown above the joint controls. Physical Robotiq commands
 have a separate opt-in, `ELFIN_SERVO_ALLOW_GRIPPER=true`, and are disabled by
-default. See the bridge README for action units, safety behavior, and
+default. Each action dispatches six joint targets first and then a changed
+gripper target. See the bridge README for action units, safety behavior, and
 configuration. Do not enable or move the arm or gripper unless you are at the
 robot with the workcell checked and physical E-stop within reach.
 

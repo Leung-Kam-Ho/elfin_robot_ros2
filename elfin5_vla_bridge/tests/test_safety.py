@@ -1,4 +1,5 @@
 import pytest
+import numpy as np
 
 from elfin5_vla_bridge.robot.elfin5_robot import Elfin5Robot
 from elfin5_vla_bridge.robot.safety import SafetyController, SafetyError
@@ -8,6 +9,8 @@ class FakeTransport:
     def __init__(self):
         self.started = False
         self.commands = []
+        self.gripper_commands = []
+        self.events = []
         self.position = [0.0] * 6
 
     def connect(self):
@@ -21,6 +24,11 @@ class FakeTransport:
 
     def push_servo_j(self, positions):
         self.commands.append(list(positions))
+        self.events.append(("arm", list(positions)))
+
+    def send_gripper_position_mm(self, position_mm):
+        self.gripper_commands.append(float(position_mm))
+        self.events.append(("gripper", float(position_mm)))
 
     def stop(self):
         self.started = False
@@ -46,6 +54,11 @@ class FakeCamera:
 
     def disconnect(self):
         pass
+
+
+class NumpyFakeCamera(FakeCamera):
+    def read(self, _name):
+        return type("Frame", (), {"rgb": np.zeros((480, 640, 3), dtype=np.uint8)})()
 
 
 def test_safety_limits_absolute_target_steps_and_checks_joint_limits():
@@ -97,4 +110,46 @@ def test_motion_is_disabled_by_default():
     robot.connect()
     with pytest.raises(PermissionError, match="Motion is disabled"):
         robot.start_streaming()
+    robot.disconnect()
+
+
+def test_observation_features_are_seven_raw_units_plus_rgb_images():
+    robot = Elfin5Robot(transport=FakeTransport(), camera=NumpyFakeCamera())
+    observation = robot.connect()
+
+    assert tuple(robot.observation_features) == (
+        "j1", "j2", "j3", "j4", "j5", "j6", "gripper_pos_mm", "top", "wrist"
+    )
+    state = robot.state_vector(observation)
+    assert state == [0.0] * 7
+    assert all(isinstance(robot.observation_features[name], type) for name in (
+        "j1", "j2", "j3", "j4", "j5", "j6", "gripper_pos_mm"
+    ))
+    for name in ("top", "wrist"):
+        assert observation[name].shape == (480, 640, 3)
+        assert observation[name].dtype == np.uint8
+    robot.disconnect()
+
+
+def test_action_dispatches_joints_then_physical_gripper_target():
+    transport = FakeTransport()
+    robot = Elfin5Robot(
+        transport=transport,
+        camera=FakeCamera(),
+        motion_allowed=True,
+        gripper_allowed=True,
+    )
+    robot.connect()
+    robot.start_streaming()
+    transport.events.clear()
+
+    result = robot.send_action([0, 0, 0, 0, 0, 0, 140])
+
+    assert result == [0, 0, 0, 0, 0, 0, 140]
+    assert transport.events == [
+        ("arm", [0, 0, 0, 0, 0, 0]),
+        ("gripper", 140.0),
+    ]
+
+    robot.stop()
     robot.disconnect()
