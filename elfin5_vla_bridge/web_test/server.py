@@ -284,7 +284,7 @@ def create_app(
                     app.state.recording_factory,
                     repo_id,
                     root,
-                    driver.stream_hz,
+                    int(round(driver.stream_hz)),
                 )
             except ModuleNotFoundError as exc:
                 raise HTTPException(

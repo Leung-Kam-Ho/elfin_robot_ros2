@@ -19,12 +19,16 @@ class LeRobotWebRecorder:
     use the web app's command echo, not physical position feedback.
     """
 
-    def __init__(self, repo_id: str, root: str | Path, fps: int = 15) -> None:
-        if fps != 15:
+    def __init__(self, repo_id: str, root: str | Path, fps: int | float = 15) -> None:
+        fps_value = float(fps)
+        if not math.isfinite(fps_value) or not math.isclose(fps_value, 15.0, abs_tol=1e-6):
             raise ValueError("Web recording is standardized at 15 FPS")
         self.repo_id = repo_id
         self.root = Path(root)
-        self.fps = fps
+        # LeRobot's PyAV video writer requires an integer/Fraction FPS; a float
+        # such as the bridge's 15.0 causes `'float' object has no attribute
+        # numerator'` during episode encoding.
+        self.fps = 15
         self.dataset: Any = None
         self._task: str | None = None
         self._pending: dict[str, Any] | None = None
