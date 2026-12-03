@@ -68,6 +68,108 @@ only affect the stub and cannot move physical hardware. The TCP protocol offers
 no gripper stop command, so do not issue commands without a clear, supervised
 workspace.
 
+## 15 Hz keyboard/web teleop and checks
+
+The arm loop, WebSocket target refresh, camera capture, and recording rate are
+all fixed at 15 Hz. The camera images exposed to robot observations are RGB
+`uint8` arrays with shape `(480, 640, 3)`. In the browser, sliders and keyboard
+jogs are a stand-in for a VLA outputting the same absolute seven-value action.
+
+Start the terminal keyboard teleoperator from the repository root:
+
+```sh
+uv run python scripts/teleop_keyboard.py
+```
+
+It requires `ELFIN_SERVO_ALLOW_MOTION=true` and asks you to type `HOLD` before
+starting. Keys jog joints by 1 degree: `1/q` J1, `2/w` J2, `3/e` J3, `4/r` J4,
+`5/t` J5, and `6/y` J6. `[` / `]` jog the gripper by 5 mm. `0` holds the latest
+measured pose. Space or Escape requests a latched software stop. All targets pass
+through `Elfin5Robot.send_action()` and its shared safety controller.
+
+The web UI uses the same keys when the page body has focus; sliders remain
+available for absolute targets. Its WebSocket runs at 15 Hz and keeps only the
+latest pending action when TCP I/O is busy. The action panel shows the raw
+`[j1, j2, j3, j4, j5, j6, gripper_pos_mm]` vector.
+
+Read-only loop/camera check:
+
+```sh
+uv run python scripts/check_15hz_loop.py --seconds 10
+```
+
+To also exercise a stationary ServoJ hold, enable the motion gate and use
+`--hold-servo`; the script asks you to type `HOLD`. To exercise the physical
+gripper too, add `ELFIN_SERVO_ALLOW_GRIPPER=true` and `--exercise-gripper`; it
+will ask you to type `OPEN-CLOSE`, then command 140 mm and 0 mm after stopping
+the arm stream. It reports loop frequency/period, frame freshness/FPS, RGB
+shape/dtype, TCP gripper acknowledgement time, and Robotiq moving status. The
+gripper has no position sensor: its normalized observation state is the fake
+command echo, while the seven-element `observation.state` uses raw millimetres.
+
+## LeRobot pilot record and replay
+
+The optional `lerobot_robot_elfin5/` plugin exposes robot type `elfin5` and
+teleoperator type `elfin5_keyboard`. Use a separate Python 3.12+ LeRobot
+environment, because LeRobot has its own Torch/OpenCV dependency set:
+
+```sh
+uv sync --project lerobot_robot_elfin5 --python 3.12
+```
+
+From the repository root, record one pilot episode (replace `YOUR_HF_USER`):
+
+```sh
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 lerobot-record \
+  --robot.type=elfin5 \
+  --robot.id=elfin5-pilot \
+  --robot.robot_ip=192.168.1.63 \
+  --robot.robot_port=10003 \
+  --robot.controller_robot_id=0 \
+  --robot.wrist_camera_device=/dev/video0 \
+  --robot.top_camera_device=/dev/video2 \
+  --robot.camera_width=640 \
+  --robot.camera_height=480 \
+  --robot.camera_fps=15 \
+  --robot.control_hz=15 \
+  --robot.allow_motion=true \
+  --robot.allow_gripper=true \
+  --robot.confirm_motion=true \
+  --teleop.type=elfin5_keyboard \
+  --teleop.id=elfin5-keyboard \
+  --dataset.repo_id=YOUR_HF_USER/elfin5-pilot \
+  --dataset.root=./data/elfin5-pilot \
+  --dataset.fps=15 \
+  --dataset.num_episodes=1 \
+  --dataset.single_task="Teleoperate the Elfin5 arm and gripper" \
+  --dataset.video=true \
+  --display_data=true
+```
+
+Both plugin config flags and the `.env` gates are required for hardware writes.
+The plugin prompts you to type `RECORD` before starting ServoJ. It registers
+the scalar features in this order: `j1..j6` in degrees, then
+`gripper_pos_mm` in millimetres. LeRobot packs them as 7-element float32
+`observation.state` and `action` vectors without normalization. Camera keys map
+to dataset features `observation.images.top` (camera1, `/dev/video2`) and
+`observation.images.wrist` (camera2, `/dev/video0`), both RGB uint8
+`480x640x3` at 15 FPS.
+
+Replay and validate the pilot episode at 15 Hz with safety clamping enabled:
+
+```sh
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python scripts/replay_episode.py \
+  --repo-id YOUR_HF_USER/elfin5-pilot \
+  --root ./data/elfin5-pilot \
+  --episode 0
+```
+
+The replay script checks dataset FPS, vector lengths/finite values, and camera
+frame shapes before asking you to type `REPLAY`. Each action is passed through
+`Elfin5Robot.send_action()` and per-tick safety clamping. Start with one short
+episode; inspect its frames and state/action alignment before collecting more.
+
 For a trusted-network bind only, explicitly set both `ELFIN_WEB_HOST` and
 `ELFIN_WEB_ALLOW_REMOTE=true`; the local app has no authentication and must not
 be exposed to an untrusted network.
@@ -87,13 +189,15 @@ The existing ROS adapter converts its published `/joint_states` values to
 radians, as ROS requires. The browser displays degrees and uses the same software
 limits from the Elfin5 xacro / existing adapter. `SafetyController` rejects
 non-finite and out-of-limit target values, then limits **each** joint change to
-`ELFIN_SERVO_MAX_STEP_DEG` per stream tick (default 1 degree). Gripper commands
+`ELFIN_SERVO_MAX_STEP_DEG` per stream tick. This variable is the reference clamp
+at 25 Hz (default 1 degree); the 15 Hz bridge scales it to about 1.67 degrees
+per tick to preserve the same 25 degrees/second cap. Gripper commands
 are absolute millimetre targets: `0` is fully closed and `140` is fully open.
 The stub reports fake position feedback normalized as `target_mm / 140`
 immediately for each changed command. TCP command/response latency still affects
-the stream tick when the physical gripper gate is enabled. The default stream is 25 Hz; configure
-`ELFIN_SERVO_HZ` from 20–30 Hz. The shared
-watchdog defaults to 0.15 seconds (`ELFIN_SERVO_WATCHDOG_SEC`) and latches a
+the stream tick when the physical gripper gate is enabled. Control, teleop,
+recording, and cameras are standardized at 15 Hz; `ELFIN_SERVO_HZ` must be 15.
+The shared watchdog defaults to 0.1 seconds (`ELFIN_SERVO_WATCHDOG_SEC`) and latches a
 software stop on stale targets. The controller's online servo mode also drops
 out if it misses more than two configured update cycles.
 
@@ -109,7 +213,7 @@ be ready to use the physical E-stop.
 - `robot/safety.py`: shared degree limits, absolute-target validation,
   per-tick clamping, watchdog, and software-stop latch.
 - `robot/camera_stub.py`: threaded top/wrist UVC RGB capture and MJPEG preview,
-  targeting 30 FPS.
+  targeting 15 FPS at 640x480.
 - `robot/gripper_stub.py`: 1-DoF millimetre command, serialized optional TCP
   command callback, and immediate normalized fake feedback.
 - `robot/elfin5_robot.py`: transport-independent LeRobot-shaped methods:
@@ -119,7 +223,7 @@ be ready to use the physical E-stop.
 The gripper command is sent to Robotiq hardware only with the explicit
 `ELFIN_SERVO_ALLOW_GRIPPER=true` opt-in. The reported normalized gripper state
 is always fake, not hardware feedback. The camera layer captures the latest RGB
-images in background threads and the web UI previews them as MJPEG. Its 30 FPS
+images in background threads and the web UI previews them as MJPEG. Its 15 FPS
 value is a requested target; actual frame rate depends on camera mode and USB
 bandwidth. The software joint limits are not a substitute for checking the real
 robot configuration, tool, payload, installation, and workspace.
@@ -154,9 +258,9 @@ state or robot connection.
 | `ELFIN_TCP_ROBOT_ID` | `0` | Robot index in controller protocol |
 | `ELFIN_SERVO_ALLOW_MOTION` | `false` | Explicitly permit ServoJ start |
 | `ELFIN_SERVO_ALLOW_GRIPPER` | `false` | Explicitly permit Robotiq TCP commands |
-| `ELFIN_SERVO_HZ` | `25` | Online update rate (20–30 Hz) |
-| `ELFIN_SERVO_MAX_STEP_DEG` | `1.0` | Maximum joint change per tick |
-| `ELFIN_SERVO_WATCHDOG_SEC` | `0.15` | Maximum age of latest target |
+| `ELFIN_SERVO_HZ` | `15` | Fixed action, teleop, and recording rate |
+| `ELFIN_SERVO_MAX_STEP_DEG` | `1.0 at 25 Hz` | Reference joint step, scaled for 15 Hz |
+| `ELFIN_SERVO_WATCHDOG_SEC` | `0.1` | Maximum age of latest target |
 | `ELFIN_WEB_HOST` | `127.0.0.1` | Local server bind address |
 | `ELFIN_WEB_PORT` | `8080` | Local server port |
 | `ELFIN_CAMERA_WRIST_DEVICE` | `/dev/video0` | Wrist camera V4L2 node |

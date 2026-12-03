@@ -17,7 +17,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from elfin5_vla_bridge.rates import CAMERA_FPS, CAMERA_HEIGHT, CAMERA_WIDTH, CONTROL_HZ
+from elfin5_vla_bridge.rates import (
+    CAMERA_FPS,
+    CAMERA_HEIGHT,
+    CAMERA_WIDTH,
+    CONTROL_HZ,
+    CONTROL_PERIOD_SEC,
+)
 from elfin5_vla_bridge.robot.elfin5_robot import Elfin5Robot
 from elfin5_vla_bridge.robot.safety import JOINT_NAMES
 
@@ -34,7 +40,7 @@ def _positive_seconds(value: str) -> float:
 
 
 def _loop(robot: Elfin5Robot, duration_sec: float, hold_servo: bool) -> dict:
-    period = 1.0 / CONTROL_HZ
+    period = CONTROL_PERIOD_SEC
     timestamps = []
     camera_start = robot.get_camera_status()
     start = time.monotonic()
@@ -46,6 +52,8 @@ def _loop(robot: Elfin5Robot, duration_sec: float, hold_servo: bool) -> dict:
         timestamps.append(now)
         observation = robot.get_observation()
         state = robot.state_vector(observation)
+        if len(state) != 7 or not all(math.isfinite(value) for value in state):
+            shape_errors.append("observation.state must contain seven finite values")
         safe_target = robot.safety.validate_target(state)
 
         for name in ("top", "wrist"):
@@ -78,6 +86,7 @@ def _loop(robot: Elfin5Robot, duration_sec: float, hold_servo: bool) -> dict:
     hz = (len(timestamps) - 1) / (timestamps[-1] - timestamps[0]) if len(timestamps) > 1 else 0.0
     camera_rates = {}
     camera_freshness = {}
+    camera_checks = {}
     elapsed = max(end - start, 1e-9)
     for name in ("top", "wrist"):
         before = camera_start[name]
@@ -88,6 +97,13 @@ def _loop(robot: Elfin5Robot, duration_sec: float, hold_servo: bool) -> dict:
             "last_frame_age_sec": after["last_frame_age_sec"],
             "last_error": after["last_error"],
         }
+        camera_checks[name] = (
+            after["running"]
+            and camera_rates[name] >= CAMERA_FPS * 0.75
+            and after["last_frame_age_sec"] is not None
+            and after["last_frame_age_sec"] <= 3.0 / CAMERA_FPS
+        )
+    loop_ok = abs(hz - CONTROL_HZ) <= CONTROL_HZ * 0.2
     return {
         "samples": len(timestamps),
         "elapsed_sec": elapsed,
@@ -96,6 +112,8 @@ def _loop(robot: Elfin5Robot, duration_sec: float, hold_servo: bool) -> dict:
         "max_period_ms": max(deltas) * 1000 if deltas else 0.0,
         "camera_fps": camera_rates,
         "camera_status": camera_freshness,
+        "camera_checks": camera_checks,
+        "loop_ok": loop_ok,
         "shape_errors": shape_errors,
     }
 
@@ -169,12 +187,18 @@ def main() -> int:
         print("requested_hz={:.1f} actual_hz={:.2f}".format(CONTROL_HZ, report["loop_hz"]))
         print("mean_period_ms={:.1f} max_period_ms={:.1f}".format(report["mean_period_ms"], report["max_period_ms"]))
         print("camera_fps={}".format(report["camera_fps"]))
+        print("camera_target_fps={}".format(CAMERA_FPS))
         print("camera_status={}".format(report["camera_status"]))
         print("shape_errors={}".format(report["shape_errors"]))
+        print("loop_ok={} camera_checks={}".format(report["loop_ok"], report["camera_checks"]))
 
         if args.exercise_gripper:
             _exercise_gripper(robot)
-        return 0
+        return int(
+            not report["loop_ok"]
+            or bool(report["shape_errors"])
+            or not all(report["camera_checks"].values())
+        )
     finally:
         if robot.streaming:
             robot.stop(latch=True)

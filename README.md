@@ -54,8 +54,13 @@ cameras have generic UVC names, so confirm the physical roles in the preview and
 swap the values if needed. The process user must have read/write access to the
 capture nodes (normally by membership in the `video` group). If required, add
 the user with `sudo usermod -aG video "$USER"`, then log out and back in before
-restarting the server. Camera capture targets 30 FPS; actual rate depends on the
-camera mode and USB bandwidth.
+restarting the server. Capture, teleoperation, and recording target 15 FPS at
+640x480; actual camera rate depends on the supported UVC mode and USB bandwidth.
+
+The host keyboard teleop is `uv run python scripts/teleop_keyboard.py`; the
+15 Hz health check is `uv run python scripts/check_15hz_loop.py --seconds 10`.
+Pilot LeRobot record/replay commands, key bindings, action units, and camera
+feature names are in [elfin5_vla_bridge/README.md](elfin5_vla_bridge/README.md).
 
 ---
 

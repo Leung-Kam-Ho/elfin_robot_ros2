@@ -318,6 +318,11 @@ class CameraStub:
     def status(self) -> Dict[str, dict]:
         return {name: worker.status() for name, worker in self._workers.items()}
 
+    @property
+    def cameras(self) -> Dict[str, _CameraWorker]:
+        """Public camera handles for adapters that report camera count/metadata."""
+        return dict(self._workers)
+
     def mjpeg_frames(self, camera: str) -> Iterator[bytes]:
         """Yield the camera's latest frames as an MJPEG multipart stream."""
         if camera not in self.camera_names:

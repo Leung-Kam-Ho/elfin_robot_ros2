@@ -71,6 +71,12 @@ def test_safety_limits_absolute_target_steps_and_checks_joint_limits():
         safety.validate_target([181, 0, 0, 0, 0, 0, 0])
 
 
+def test_default_step_clamp_is_rescaled_to_15_hz():
+    safety = SafetyController()
+    assert safety.max_joint_step_deg == pytest.approx(25.0 / 15.0)
+    assert safety.watchdog_sec < 1.0 / 15.0 * 2.0
+
+
 def test_safety_rejects_nonfinite_actions_and_latches_stop():
     safety = SafetyController()
     safety.initialize([0] * 6)
