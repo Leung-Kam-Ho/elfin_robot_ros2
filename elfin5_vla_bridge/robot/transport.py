@@ -7,6 +7,7 @@ ROS. Requests are serialized by HansRobotTcpClient; this is not hard real-time.
 
 from __future__ import annotations
 
+import importlib
 import math
 import sys
 import time
@@ -23,11 +24,21 @@ try:
         format_robotiq_command,
         parse_robotiq_moving,
     )
-except ModuleNotFoundError:
+except ModuleNotFoundError as exc:
+    if exc.name not in ("elfin_tcp_driver", "elfin_tcp_driver.protocol"):
+        raise
     _repo_root = Path(__file__).resolve().parents[2]
     _driver_root = _repo_root / "elfin_tcp_driver"
     if (_driver_root / "elfin_tcp_driver" / "protocol.py").is_file():
         sys.path.insert(0, str(_driver_root))
+        # If the checkout root was already on sys.path, Python may have cached
+        # `elfin_tcp_driver` as a namespace package for the outer ROS directory.
+        # Drop that incomplete package so the nested Python package is discovered
+        # from `_driver_root` on this retry.
+        existing = sys.modules.get("elfin_tcp_driver")
+        if existing is not None and getattr(existing, "__file__", None) is None:
+            sys.modules.pop("elfin_tcp_driver", None)
+        importlib.invalidate_caches()
     from elfin_tcp_driver.protocol import (
         HansRobotTcpClient,
         ProtocolError,
