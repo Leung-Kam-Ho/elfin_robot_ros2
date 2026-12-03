@@ -119,6 +119,11 @@ def test_motion_is_disabled_by_default():
     robot.disconnect()
 
 
+def test_robot_rejects_non_15_hz_control_rate():
+    with pytest.raises(ValueError, match="standardized at 15 Hz"):
+        Elfin5Robot(transport=FakeTransport(), camera=FakeCamera(), stream_hz=25.0)
+
+
 def test_observation_features_are_seven_raw_units_plus_rgb_images():
     robot = Elfin5Robot(transport=FakeTransport(), camera=NumpyFakeCamera())
     observation = robot.connect()
@@ -126,6 +131,10 @@ def test_observation_features_are_seven_raw_units_plus_rgb_images():
     assert tuple(robot.observation_features) == (
         "j1", "j2", "j3", "j4", "j5", "j6", "gripper_pos_mm", "top", "wrist"
     )
+    assert tuple(robot.action_features) == (
+        "j1", "j2", "j3", "j4", "j5", "j6", "gripper_pos_mm"
+    )
+    assert all(value is float for value in robot.action_features.values())
     state = robot.state_vector(observation)
     assert state == [0.0] * 7
     assert all(isinstance(robot.observation_features[name], type) for name in (

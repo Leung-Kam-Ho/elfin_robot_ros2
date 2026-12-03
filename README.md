@@ -57,6 +57,11 @@ the user with `sudo usermod -aG video "$USER"`, then log out and back in before
 restarting the server. Capture, teleoperation, and recording target 15 FPS at
 640x480; actual camera rate depends on the supported UVC mode and USB bandwidth.
 
+For the VLA bridge, set `ELFIN_SERVO_HZ=15` in `.env` (the server rejects a
+different rate), and use a 15 Hz health check before collecting data. The bridge
+README contains the keyboard controls, `lerobot-record` pilot command, and replay
+verification steps.
+
 The host keyboard teleop is `uv run python scripts/teleop_keyboard.py`; the
 15 Hz health check is `uv run python scripts/check_15hz_loop.py --seconds 10`.
 Pilot LeRobot record/replay commands, key bindings, action units, and camera

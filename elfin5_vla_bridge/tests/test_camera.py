@@ -13,3 +13,5 @@ def test_camera_interface_uses_capture_devices_and_is_readable_without_connectin
     assert cameras.read("wrist").rgb is None
     with pytest.raises(ValueError, match="top or wrist"):
         cameras.read("metadata")
+    with pytest.raises(ValueError, match="standardized at 640x480@15"):
+        CameraStub(fps=30)

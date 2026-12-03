@@ -214,6 +214,7 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
                 if message is None:
                     if not timed_out:
                         break
+                action_dispatched = False
                 if message is not None:
                     if not isinstance(message, dict):
                         raise SafetyError("WebSocket messages must be JSON objects")
@@ -223,10 +224,11 @@ def create_app(robot: Elfin5Robot | None = None) -> FastAPI:
                         if not driver.streaming:
                             raise SafetyError("Enable ServoJ streaming before sending targets")
                         await run_in_threadpool(
-                            driver.set_action_target, message.get("action", [])
+                            driver.send_action, message.get("action", [])
                         )
+                        action_dispatched = True
 
-                if driver.streaming:
+                if driver.streaming and not action_dispatched:
                     await run_in_threadpool(driver.stream_tick)
 
                 # Poll actual joints at 5 Hz while the command stream runs. The

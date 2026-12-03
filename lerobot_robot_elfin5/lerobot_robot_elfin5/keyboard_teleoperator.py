@@ -6,6 +6,7 @@ import queue
 from typing import Any
 
 from lerobot.teleoperators import Teleoperator
+from lerobot.utils.keyboard_input import pynput_can_capture
 
 from elfin5_vla_bridge.robot.safety import JOINT_NAMES
 from elfin5_vla_bridge.teleop.keyboard import KeyboardTeleoperator
@@ -23,7 +24,9 @@ class Elfin5KeyboardTeleoperator(Teleoperator):
         self.config = config
         self._connected = False
         self._listener = None
-        self._keys: queue.Queue[str] = queue.Queue()
+        # Bound keyboard backlog too: retain the newest discrete jog event so
+        # recording never replays a stale burst of key repeats.
+        self._keys: queue.Queue[str] = queue.Queue(maxsize=1)
         self._teleop: KeyboardTeleoperator | None = None
 
     @property
@@ -93,20 +96,31 @@ class Elfin5KeyboardTeleoperator(Teleoperator):
             self._listener = None
 
     def _start_listener(self) -> None:
+        if not pynput_can_capture():
+            raise RuntimeError(
+                "LeRobot keyboard teleop needs global keyboard capture (X11). "
+                "Use the standalone curses teleop or web UI on Wayland/headless sessions."
+            )
         try:
             from pynput import keyboard
         except ImportError as exc:
-            raise RuntimeError(
-                "Keyboard teleop requires pynput; install lerobot[hardware]"
-            ) from exc
+            raise RuntimeError("Install lerobot[hardware] for keyboard teleop") from exc
 
-        def on_press(key):
+        def on_press(key) -> bool | None:
             if key in (keyboard.Key.space, keyboard.Key.esc):
-                self._keys.put("__stop__")
+                self._put_latest("__stop__")
                 return False
             char = getattr(key, "char", None)
             if char:
-                self._keys.put(char.lower())
+                self._put_latest(char.lower())
 
         self._listener = keyboard.Listener(on_press=on_press)
         self._listener.start()
+
+    def _put_latest(self, key: str) -> None:
+        if self._keys.full():
+            try:
+                self._keys.get_nowait()
+            except queue.Empty:
+                pass
+        self._keys.put_nowait(key)

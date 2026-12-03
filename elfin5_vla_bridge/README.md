@@ -192,7 +192,8 @@ limits from the Elfin5 xacro / existing adapter. `SafetyController` rejects
 non-finite and out-of-limit target values, then limits **each** joint change to
 `ELFIN_SERVO_MAX_STEP_DEG` per stream tick. This variable is the reference clamp
 at 25 Hz (default 1 degree); the 15 Hz bridge scales it to about 1.67 degrees
-per tick to preserve the same 25 degrees/second cap. Gripper commands
+per tick to preserve the same 25 degrees/second cap. Set `ELFIN_SERVO_HZ=15`;
+other values are rejected. Gripper commands
 are absolute millimetre targets: `0` is fully closed and `140` is fully open.
 The stub reports fake position feedback normalized as `target_mm / 140`
 immediately for each changed command. TCP command/response latency still affects

@@ -26,6 +26,7 @@ from elfin5_vla_bridge.rates import (
 )
 from elfin5_vla_bridge.robot.elfin5_robot import Elfin5Robot
 from elfin5_vla_bridge.robot.safety import JOINT_NAMES
+from elfin5_vla_bridge.robot.safety import JOINT_NAMES
 
 
 def _confirm(prompt: str, expected: str) -> bool:
@@ -169,13 +170,15 @@ def main() -> int:
     args = parser.parse_args()
 
     robot = Elfin5Robot.from_env()
+    if args.hold_servo and not robot.motion_allowed:
+        raise PermissionError("Set ELFIN_SERVO_ALLOW_MOTION=true before --hold-servo")
+    if args.exercise_gripper and not robot.gripper_allowed:
+        raise PermissionError(
+            "Set ELFIN_SERVO_ALLOW_GRIPPER=true before --exercise-gripper"
+        )
     try:
         robot.connect()
         if args.hold_servo:
-            if not robot.motion_allowed:
-                raise PermissionError(
-                    "Set ELFIN_SERVO_ALLOW_MOTION=true before --hold-servo"
-                )
             if not _confirm(
                 "ServoJ will stream the currently measured pose as a hold target.",
                 "HOLD",
@@ -191,6 +194,13 @@ def main() -> int:
         print("camera_status={}".format(report["camera_status"]))
         print("shape_errors={}".format(report["shape_errors"]))
         print("loop_ok={} camera_checks={}".format(report["loop_ok"], report["camera_checks"]))
+        telemetry = robot.get_telemetry()
+        print("observed_state={}".format(robot.state_vector({
+            **{name: value for name, value in zip(JOINT_NAMES, telemetry["joints_deg"])},
+            "gripper_pos_mm": telemetry["gripper_target_mm"][0],
+        })))
+        print("fake_gripper_feedback_normalized={:.3f}".format(telemetry["gripper_state"][0]))
+        print("live_camera_status={}".format(robot.get_camera_status()))
 
         if args.exercise_gripper:
             _exercise_gripper(robot)
