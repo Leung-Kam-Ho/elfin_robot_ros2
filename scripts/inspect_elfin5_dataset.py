@@ -73,7 +73,7 @@ def inspect_dataset(root: Path, repo_id: str | None = None) -> dict:
             raise ValueError(f"{key} video metadata must be 15 FPS, found {fps!r}")
         video_path = info.get("video_path")
         if video_path:
-            matches = list(root.glob(video_path.format(video_key=key, chunk_index="*", file_index="*")))
+            matches = list((root / "videos" / key).rglob("*.mp4"))
             if not matches:
                 raise FileNotFoundError(f"No encoded video files found for {key}")
 
@@ -101,6 +101,13 @@ def inspect_dataset(root: Path, repo_id: str | None = None) -> dict:
             "observation.state": features["observation.state"],
             "action": features["action"],
             **{key: features[key] for key in EXPECTED_IMAGES},
+        },
+        "vector_stats": {
+            key: {
+                stat_name: np.asarray(stats[key][stat_name]).tolist()
+                for stat_name in ("min", "max", "mean", "std")
+            }
+            for key in ("observation.state", "action")
         },
     }
 

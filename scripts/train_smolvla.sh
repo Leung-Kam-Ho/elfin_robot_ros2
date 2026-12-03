@@ -85,7 +85,8 @@ echo "Device/dtype: $DEVICE / $TRAIN_DTYPE; batch=$BATCH_SIZE; gradient accumula
 echo "Steps: $STEPS; output: $OUTPUT_DIR"
 
 PYTHONPATH="$PYTHONPATH" uv run --project lerobot_robot_elfin5 lerobot-train \
-  --policy.path=lerobot/smolvla_base \
+  --policy.type=smolvla \
+  --policy.pretrained_path=lerobot/smolvla_base \
   --policy.device="$DEVICE" \
   --policy.dtype="$TRAIN_DTYPE" \
   --policy.use_amp="$USE_AMP" \
@@ -93,7 +94,6 @@ PYTHONPATH="$PYTHONPATH" uv run --project lerobot_robot_elfin5 lerobot-train \
   --dataset.repo_id="$DATASET_REPO_ID" \
   --dataset.root="$DATASET_ROOT" \
   --dataset.video_backend=pyav \
-  --dataset.use_imagenet_stats=false \
   --rename_map='{"observation.images.top":"observation.images.camera1","observation.images.wrist":"observation.images.camera2"}' \
   --batch_size="$BATCH_SIZE" \
   --accelerator.gradient_accumulation.steps="$GRAD_ACCUM_STEPS" \
