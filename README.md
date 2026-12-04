@@ -19,6 +19,10 @@ The separate local ServoJ streaming test bridge is documented in
 [elfin5_vla_bridge/README.md](elfin5_vla_bridge/README.md). It is read-only by
 default and does not replace the existing MoveIt/TCP workflow.
 
+For the complete VLA bridge build, recording, dataset, training, rollout, and
+custom-robot adaptation workflow, see the
+[VLA bridge playbook](docs/vla_bridge_playbook.md).
+
 ## Local ServoJ web test and USB cameras
 
 Start the local UI from the repository root with:
