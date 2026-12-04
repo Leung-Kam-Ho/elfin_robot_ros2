@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 PROFILE="${1:-smoke}"
+PRETRAINED_PATH="${PRETRAINED_PATH:-lerobot/smolvla_base}"
 case "$PROFILE" in
   smoke) DEFAULT_STEPS=5000 ;;
   full) DEFAULT_STEPS=20000 ;;
@@ -92,11 +93,12 @@ mkdir -p "$(dirname "$OUTPUT_DIR")"
 echo "Training profile: $PROFILE"
 echo "Dataset: $DATASET_REPO_ID ($DATASET_ROOT)"
 echo "Device/dtype: $DEVICE / $TRAIN_DTYPE; batch=$BATCH_SIZE; gradient accumulation=$GRAD_ACCUM_STEPS"
+echo "Starting checkpoint: $PRETRAINED_PATH"
 echo "Steps: $STEPS; output: $OUTPUT_DIR"
 
 PYTHONPATH="$PYTHONPATH" uv run --project lerobot_robot_elfin5 lerobot-train \
   --policy.type=smolvla \
-  --policy.pretrained_path=lerobot/smolvla_base \
+  --policy.pretrained_path="$PRETRAINED_PATH" \
   --policy.device="$DEVICE" \
   --policy.dtype="$TRAIN_DTYPE" \
   --policy.use_amp="$USE_AMP" \

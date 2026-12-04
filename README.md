@@ -156,6 +156,29 @@ export JOB_NAME="full_$(date +%Y%m%d_%H%M%S)"
 PYTHONPATH="$PWD" scripts/train_smolvla.sh full
 ```
 
+### Optional transfer initialization from LIBERO
+
+The base above is `lerobot/smolvla_base`. To try the SmolVLA checkpoint
+fine-tuned on LIBERO, set `PRETRAINED_PATH=lerobot/smolvla_libero`; the Elfin5
+dataset remains the fine-tuning data. This is a transfer experiment, not a
+drop-in Elfin controller: LIBERO uses a simulated Franka Panda and different
+state/action semantics (EEF deltas rather than this dataset's absolute Elfin
+joint-degree/gripper-mm targets). The shared model can transfer visual/task
+priors, but the arm similarity alone does not guarantee better control.
+
+First verify compatibility with a short run, then inspect its checkpoint in
+dry-run only:
+
+```sh
+PRETRAINED_PATH=lerobot/smolvla_libero JOB_NAME=libero_transfer_smoke \
+TRAIN_STEPS=500 PYTHONPATH="$PWD" scripts/train_smolvla.sh smoke
+```
+
+The current 25-episode Elfin dataset is still a pilot; collect more varied,
+successful Elfin demonstrations before treating a transfer checkpoint as ready
+for physical rollout. Do not fine-tune on `lerobot/libero` directly for this
+Elfin task—the dataset's robot and action space differ.
+
 For policy rollout, run the web app in the LeRobot environment so policy
 inference uses the same camera reconnect workers and Elfin5 driver as the web
 controls:
