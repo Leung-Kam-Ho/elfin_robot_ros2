@@ -1,3 +1,4 @@
+import logging
 import time
 
 import numpy as np
@@ -359,3 +360,38 @@ def test_web_policy_live_routes_actions_through_safety_limited_servoj():
             stopped = client.post("/api/policy/stop")
             assert stopped.status_code == 200
         assert robot.streaming is False
+
+
+def test_websocket_disconnect_logs_automatic_recording_stop(caplog):
+    robot = Elfin5Robot(
+        transport=FakeTransport(),
+        camera=FakeCamera(),
+        gripper_allowed=True,
+    )
+    with caplog.at_level(logging.INFO, logger="uvicorn.error"):
+        with TestClient(create_app(robot, recording_factory=FakeRecorder)) as client:
+            assert client.post("/api/connect").status_code == 200
+            with client.websocket_connect("/ws") as socket:
+                assert socket.receive_json()["type"] == "status"
+                assert client.post(
+                    "/api/gripper/enable", json={"confirm_safety": True}
+                ).status_code == 200
+                assert client.post(
+                    "/api/record/start", json={"task": "test recording"}
+                ).status_code == 200
+                recorder = client.app.state.web_recorder
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and not recorder.samples:
+                    message = socket.receive_json()
+                    assert message["type"] == "telemetry"
+
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and (
+                client.app.state.websocket_active or recorder.recording
+            ):
+                time.sleep(0.01)
+            assert client.app.state.websocket_active is False
+            assert recorder.recording is False
+
+    assert "Web recording auto-stopped because control WebSocket ended" in caplog.text
+    assert "client disconnected" in caplog.text

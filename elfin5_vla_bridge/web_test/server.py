@@ -10,6 +10,7 @@ import asyncio
 import importlib.util
 import ipaddress
 import json
+import logging
 import os
 import re
 import time
@@ -31,6 +32,7 @@ from elfin5_vla_bridge.web_test.vla_policy import SmolVLAPolicyRuntime
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 POLICY_OUTPUT_ROOT = REPO_ROOT / "outputs" / "train" / "smolvla_elfin5"
+LOGGER = logging.getLogger("uvicorn.error")
 
 
 def _env_int(name: str, default: int) -> int:
@@ -136,9 +138,15 @@ def create_app(
         recorder = _app.state.web_recorder
         if recorder is not None:
             try:
+                if recorder.recording:
+                    LOGGER.warning(
+                        "Web recording auto-stopped during server shutdown: frames=%d root=%s",
+                        recorder.episode_frames,
+                        recorder.root,
+                    )
                 await run_in_threadpool(recorder.finish)
             except Exception:
-                pass
+                LOGGER.exception("Could not finalize web recording dataset during server shutdown")
         controller = _app.state.vla_controller
         if controller is not None:
             try:
@@ -512,6 +520,10 @@ def create_app(
         if app.state.vla_active:
             raise HTTPException(status_code=409, detail="VLA policy owns arm/gripper commands while active")
         if app.state.gripper_command_active:
+            LOGGER.warning(
+                "Rejecting overlapping gripper command target=%r mm; another command is active",
+                payload.get("position_mm"),
+            )
             raise HTTPException(status_code=409, detail="Gripper command is already active")
         app.state.gripper_command_active = True
         try:
@@ -526,6 +538,7 @@ def create_app(
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:
+            LOGGER.exception("Gripper command failed for target=%r mm", payload.get("position_mm"))
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         finally:
             app.state.gripper_command_active = False
@@ -584,7 +597,14 @@ def create_app(
         try:
             await run_in_threadpool(recorder.start_episode, task)
         except Exception as exc:
+            LOGGER.exception("Could not start recording episode for task=%r", task)
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        LOGGER.info(
+            "Started web recording episode: task=%r root=%s repo_id=%s",
+            task,
+            recorder.root,
+            recorder.repo_id,
+        )
         return {
             "recording": True,
             "repo_id": recorder.repo_id,
@@ -603,6 +623,12 @@ def create_app(
                 app.state.web_recording_error = "Episode had too few valid camera/state samples to save"
             else:
                 app.state.web_recording_error = None
+            LOGGER.info(
+                "Operator stopped web recording episode: saved=%s frames=%d root=%s",
+                frames > 0,
+                frames,
+                recorder.root,
+            )
             return {
                 "recording": False,
                 "saved": frames > 0,
@@ -613,6 +639,7 @@ def create_app(
             }
         except Exception as exc:
             app.state.web_recording_error = str(exc)
+            LOGGER.exception("Could not save web recording episode at %s", recorder.root)
             raise HTTPException(status_code=500, detail=f"Could not save episode: {exc}") from exc
 
     @app.post("/api/record/finish")
@@ -658,16 +685,22 @@ def create_app(
     @app.websocket("/ws")
     async def websocket(websocket: WebSocket) -> None:
         if app.state.websocket_active:
+            LOGGER.warning("Rejecting extra control WebSocket from %s", websocket.client)
             await websocket.close(code=1013, reason="Another control client is connected")
             return
         app.state.websocket_active = True
         await websocket.accept()
+        LOGGER.info("Control WebSocket connected from %s", websocket.client)
         period = 1.0 / driver.stream_hz
         last_read = 0.0
-        latest_messages: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=1)
+        websocket_end_reason = "handler exited without a recorded close reason"
+        disconnect_sentinel = object()
+        disconnect_event = asyncio.Event()
+        latest_messages: asyncio.Queue[Any] = asyncio.Queue(maxsize=1)
 
         async def receive_latest() -> None:
             """Keep only the newest pending action while TCP calls are busy."""
+            nonlocal websocket_end_reason
             try:
                 while True:
                     message = await websocket.receive_json()
@@ -677,16 +710,23 @@ def create_app(
                         except asyncio.QueueEmpty:
                             pass
                     latest_messages.put_nowait(message)
-            except WebSocketDisconnect:
+            except WebSocketDisconnect as exc:
+                websocket_end_reason = (
+                    f"client disconnected (code={exc.code}, reason={exc.reason!r})"
+                )
+                LOGGER.info("Control WebSocket receiver ended: %s", websocket_end_reason)
+                disconnect_event.set()
                 if latest_messages.full():
                     try:
                         latest_messages.get_nowait()
                     except asyncio.QueueEmpty:
                         pass
-                latest_messages.put_nowait(None)
+                latest_messages.put_nowait(disconnect_sentinel)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                websocket_end_reason = f"receiver error: {type(exc).__name__}: {exc}"
+                LOGGER.exception("Control WebSocket receiver failed")
                 if latest_messages.full():
                     try:
                         latest_messages.get_nowait()
@@ -699,19 +739,17 @@ def create_app(
             await websocket.send_json({"type": "status", "status": await status()})
             while True:
                 started = time.monotonic()
-                timed_out = False
                 try:
                     message = await asyncio.wait_for(latest_messages.get(), timeout=period)
                 except asyncio.TimeoutError:
                     message = None
-                    timed_out = True
                 # Drain anything already buffered. The last received action is
                 # the only one applied; stale gripper targets are discarded.
                 while not latest_messages.empty():
                     message = latest_messages.get_nowait()
-                if message is None:
-                    if not timed_out:
-                        break
+                if disconnect_event.is_set() or message is disconnect_sentinel:
+                    LOGGER.info("Control WebSocket loop observed disconnect: %s", websocket_end_reason)
+                    break
                 action_dispatched = False
                 if message is not None:
                     if not isinstance(message, dict):
@@ -794,10 +832,21 @@ def create_app(
                             await run_in_threadpool(recorder.add_sample, recorded_state, images)
                         except Exception as exc:
                             app.state.web_recording_error = str(exc)
+                            LOGGER.exception(
+                                "Stopping web recording after sample failure: frames=%d root=%s",
+                                recorder.episode_frames,
+                                recorder.root,
+                            )
                             try:
-                                await run_in_threadpool(recorder.stop_episode)
+                                frames = await run_in_threadpool(recorder.stop_episode)
+                                LOGGER.warning(
+                                    "Web recording auto-stopped after sample failure: saved=%s frames=%d root=%s",
+                                    frames > 0,
+                                    frames,
+                                    recorder.root,
+                                )
                             except Exception:
-                                pass
+                                LOGGER.exception("Could not save episode after sample failure at %s", recorder.root)
                     telemetry = {
                         "type": "telemetry",
                         "observation": observation,
@@ -840,9 +889,14 @@ def create_app(
                 remaining = period - (time.monotonic() - started)
                 if remaining > 0:
                     await asyncio.sleep(remaining)
-        except WebSocketDisconnect:
-            pass
+        except WebSocketDisconnect as exc:
+            websocket_end_reason = (
+                f"client disconnected (code={exc.code}, reason={exc.reason!r})"
+            )
+            LOGGER.info("Control WebSocket ended: %s", websocket_end_reason)
         except (SafetyError, OSError, ValueError, RuntimeError) as exc:
+            websocket_end_reason = f"handler error: {type(exc).__name__}: {exc}"
+            LOGGER.exception("Control WebSocket handler failed")
             if app.state.vla_active:
                 app.state.vla_error = str(exc)
             try:
@@ -850,6 +904,8 @@ def create_app(
             except Exception:
                 pass
         except Exception as exc:
+            websocket_end_reason = f"handler error: {type(exc).__name__}: {exc}"
+            LOGGER.exception("Control WebSocket handler failed unexpectedly")
             if app.state.vla_active:
                 app.state.vla_error = f"{type(exc).__name__}: {exc}"
             try:
@@ -865,9 +921,22 @@ def create_app(
             recorder = app.state.web_recorder
             if recorder is not None and recorder.recording:
                 try:
-                    await run_in_threadpool(recorder.stop_episode)
+                    frames = await run_in_threadpool(recorder.stop_episode)
+                    LOGGER.warning(
+                        "Web recording auto-stopped because control WebSocket ended (%s): "
+                        "saved=%s frames=%d root=%s",
+                        websocket_end_reason,
+                        frames > 0,
+                        frames,
+                        recorder.root,
+                    )
                 except Exception as exc:
                     app.state.web_recording_error = str(exc)
+                    LOGGER.exception(
+                        "Failed to auto-save web recording after WebSocket end (%s), root=%s",
+                        websocket_end_reason,
+                        recorder.root,
+                    )
             controller = app.state.vla_controller
             if app.state.vla_active and controller is not None:
                 try:
@@ -880,8 +949,9 @@ def create_app(
                 try:
                     await run_in_threadpool(driver.stop, True)
                 except Exception:
-                    pass
+                    LOGGER.exception("Could not stop the robot stream during WebSocket cleanup")
             app.state.websocket_active = False
+            LOGGER.info("Control WebSocket cleanup complete: %s", websocket_end_reason)
 
     return app
 
