@@ -137,8 +137,8 @@ PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
 
 Use the 5,000-step run to verify the pipeline, not to judge generalization. The
 official SmolVLA guide suggests roughly 50 good demonstrations per task as a
-starting point, spread across task variations; the current 7-episode dataset is
-still a small pilot.
+starting point, spread across task variations; the current 25-episode set is
+still a pilot.
 
 Run the 5,000-step smoke fine-tune; it uses `lerobot/smolvla_base`, bfloat16
 when supported, and automatically lowers micro-batch size while increasing
@@ -147,7 +147,6 @@ gradient accumulation if free GPU memory is limited:
 ```sh
 export JOB_NAME="smoke_$(date +%Y%m%d_%H%M%S)"
 PYTHONPATH="$PWD" scripts/train_smolvla.sh smoke
-export VLA_CHECKPOINT="$PWD/outputs/train/smolvla_elfin5/$JOB_NAME/checkpoints/last/pretrained_model"
 ```
 
 The full profile uses 20,000 steps:
@@ -155,53 +154,43 @@ The full profile uses 20,000 steps:
 ```sh
 export JOB_NAME="full_$(date +%Y%m%d_%H%M%S)"
 PYTHONPATH="$PWD" scripts/train_smolvla.sh full
-export VLA_CHECKPOINT="$PWD/outputs/train/smolvla_elfin5/$JOB_NAME/checkpoints/last/pretrained_model"
 ```
 
-First verify predictions without moving the arm. This connects read-only,
-executes the policy on a background worker, and logs predicted, safety-clamped,
-and measured `[j1..j6 degrees, gripper mm]` values to JSONL:
+For policy rollout, run the web app in the LeRobot environment so policy
+inference uses the same camera reconnect workers and Elfin5 driver as the web
+controls:
 
 ```sh
-PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
-  python scripts/run_vla_rollout.py \
-  --checkpoint "$VLA_CHECKPOINT" \
-  --dataset-root "$DATASET_ROOT" \
-  --dataset-repo-id "$DATASET_REPO_ID" \
-  --task "$VLA_TASK" \
-  --duration-sec 10
+ELFIN_SERVO_ALLOW_GRIPPER=true PYTHONPATH="$PWD" \
+  uv run --project lerobot_robot_elfin5 \
+  python -m elfin5_vla_bridge.web_test.server
 ```
 
-The standalone runner is dry-run by default. It executes 15 Hz safety-limited
-action chunks on a separate inference thread, checks each predicted action
-through `Elfin5Robot.send_action()` in live mode, and aborts on Space, Esc,
-Ctrl+C, stale inference, or a missed watchdog deadline. For physical motion,
-keep the workcell/E-stop supervised, enable both environment gates, and pass
-the explicit live flag:
+In the UI, connect read-only, select the trained job/checkpoint in **SmolVLA
+rollout**, confirm the task text and dataset path, then click **Load checkpoint**.
+Start with **Start dry-run**: it shows predicted, clamped, and measured vectors
+without starting ServoJ. The camera panels are live and use the same frames
+provided to inference. VLA inference runs on a worker; robot actions remain
+15 Hz, per-tick clamped, with a 5 mm / 0.5 s gripper retarget limit.
+
+For physical motion, stop MoveIt/other controller clients, keep an operator at
+the robot with the E-stop reachable, then restart the web server with **both**
+gates enabled (the motion gate is read when the server starts):
 
 ```sh
 ELFIN_SERVO_ALLOW_MOTION=true ELFIN_SERVO_ALLOW_GRIPPER=true \
 PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
-  python scripts/run_vla_rollout.py \
-  --checkpoint "$VLA_CHECKPOINT" \
-  --dataset-root "$DATASET_ROOT" \
-  --dataset-repo-id "$DATASET_REPO_ID" \
-  --task "$VLA_TASK" \
-  --enable-motion --duration-sec 30
+  python -m elfin5_vla_bridge.web_test.server
 ```
 
-Alternatively, the guarded standard CLI wrapper runs LeRobot's 15 Hz RTC rollout:
+Reconnect in the browser, confirm the workcell/E-stop and gripper-area
+checkboxes, and click **Enable VLA live**. The app requires both the explicit UI confirmation and
+`ELFIN_SERVO_ALLOW_MOTION=true` before it starts ServoJ.
 
-```sh
-VLA_CHECKPOINT="$VLA_CHECKPOINT" VLA_TASK="$VLA_TASK" \
-  ROLLOUT_DURATION=30 scripts/lerobot_rollout_elfin5.sh --enable-motion
-```
-
-It also asks the Elfin plugin's `RECORD` confirmation before starting ServoJ.
-Stop the web server and any other robot client before either rollout. Both live
-paths require explicit confirmation and the bridge motion gate.
+The **SOFTWARE STOP** button or Space requests a latched stop; it is not a
+safety-rated E-stop. Stop the policy before switching back to manual control.
 The web recorder's gripper value remains a command echo, not physical position
-feedback; review the action/state semantics before deploying a trained policy.
+feedback; review state/action semantics before deploying a trained policy.
 
 ---
 

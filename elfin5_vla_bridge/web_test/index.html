@@ -91,7 +91,7 @@
     label.confirm { min-height: 42px; padding: 0 10px; border: 1px solid var(--line); color: var(--bone); }
     input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--acid); }
     .workbench { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(300px, .82fr); gap: 14px; align-items: start; margin: 16px 0; }
-    .camera-section, .operator-rail, .action-card, .joint, .record-card { border: 1px solid var(--line); background: rgba(24, 24, 24, .96); }
+    .camera-section, .operator-rail, .action-card, .joint, .record-card, .vla-card { border: 1px solid var(--line); background: rgba(24, 24, 24, .96); }
     .camera-section { min-width: 0; }
     .section-head { min-height: 48px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
     .camera-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--line); }
@@ -118,12 +118,18 @@
     .gripper-safety label { width: 100%; }
     .gripper-hint { margin: 11px 0 0; color: var(--muted); font-size: .76rem; line-height: 1.5; }
     .record-card { padding: 0 14px 14px; margin: 0; }
+    .vla-card { padding: 0 14px 14px; margin: 0; }
     .record-card .section-head { margin: 0 -14px 12px; }
+    .vla-card { padding: 0 14px 14px; margin: 0; }
+    .vla-card .section-head { margin: 0 -14px 12px; }
     .record-card p { margin: 0 0 12px; }
-    .record-controls { display: grid; gap: 8px; }
-    .record-controls label { display: grid; gap: 6px; color: var(--muted); font: 650 .65rem/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
-    .record-controls input[type=text] { width: 100%; min-width: 0; padding: 0 10px; font: 500 .77rem/1.3 system-ui, sans-serif; letter-spacing: 0; text-transform: none; }
+    .vla-card p { margin: 0 0 12px; }
+    .record-controls, .vla-controls { display: grid; gap: 8px; }
+    .record-controls label, .vla-controls label { display: grid; gap: 6px; color: var(--muted); font: 650 .65rem/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+    .record-controls input[type=text], .vla-controls input[type=text], .vla-controls input[type=number], .vla-controls select { width: 100%; min-width: 0; padding: 0 10px; font: 500 .77rem/1.3 system-ui, sans-serif; letter-spacing: 0; text-transform: none; }
     #record-status { min-height: 2.4em; margin-top: 10px; color: var(--acid); font: .63rem/1.5 var(--mono); overflow-wrap: anywhere; }
+    #vla-status { min-height: 2.4em; margin-top: 10px; color: var(--acid); font: .63rem/1.5 var(--mono); overflow-wrap: anywhere; }
+    #vla-action-output { display: block; min-height: 2.4em; margin-top: 8px; color: var(--bone); font: .62rem/1.5 var(--mono); overflow-wrap: anywhere; }
     .record-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .record-buttons #record-start { grid-column: 1 / -1; color: var(--ink); border-color: var(--acid); background: var(--acid); }
     .record-buttons #record-start:hover:not(:disabled) { color: var(--bone); background: #30302b; }
@@ -209,7 +215,7 @@
         </figure>
       </div>
     </section>
-    <aside class="operator-rail" aria-label="Gripper and recording controls">
+    <aside class="operator-rail" aria-label="Gripper, VLA and recording controls">
       <section class="gripper-module" aria-labelledby="gripper-heading">
         <div class="section-head"><h2 id="gripper-heading">02 / Gripper</h2><span class="micro">Arm stream off</span></div>
         <div class="pill" id="gripper-rail-status">CONTROL LOCKED</div>
@@ -226,6 +232,32 @@
           <div class="record-buttons"><button id="record-start" disabled>Start episode</button><button id="record-stop" class="stop" disabled>Stop + save</button><button id="record-finish" class="reset" disabled>Finish dataset</button></div>
         </div>
         <div id="record-status">Connect, enable gripper-only control, and start with the LeRobot environment to record.</div>
+      </section>
+      <section class="vla-card" aria-labelledby="vla-heading">
+        <div class="section-head"><h2 id="vla-heading">04 / SmolVLA rollout</h2><span class="record-kicker">Web camera + robot link</span></div>
+        <p class="fineprint">Select a trained job. Dry-run is read-only. Live mode uses the existing 15 Hz ServoJ safety path and requires the workcell/E-stop confirmation and server motion gates.</p>
+        <div class="vla-controls">
+          <label>Checkpoint / job
+            <select id="vla-checkpoint"><option value="">Loading checkpoints…</option></select>
+          </label>
+          <button id="vla-refresh-jobs" class="reset">Refresh jobs</button>
+          <label>Dataset root <input id="vla-dataset-root" type="text" autocomplete="off"></label>
+          <label>Dataset repo ID <input id="vla-dataset-repo-id" type="text" autocomplete="off"></label>
+          <label>Task instruction <input id="vla-task" type="text" maxlength="500" value="Move the yellow object from the mat to the paper"></label>
+          <label>Inference device
+            <select id="vla-device"><option value="cuda">CUDA</option><option value="cpu">CPU</option><option value="auto">Auto</option></select>
+          </label>
+          <label>Actions per chunk <input id="vla-chunk-actions" type="number" min="1" max="50" value="16"></label>
+          <div class="record-buttons">
+            <button id="vla-load">Load selected checkpoint</button>
+            <button id="vla-dry-run" class="reset" disabled>Start dry-run</button>
+            <button id="vla-live" class="stop" disabled>Enable VLA live</button>
+            <button id="vla-stop" class="reset" disabled>Stop VLA</button>
+            <button id="vla-unload" class="reset" disabled>Unload policy</button>
+          </div>
+        </div>
+        <div id="vla-status">Start the web app with the LeRobot environment to load SmolVLA jobs.</div>
+        <code id="vla-action-output">No policy action yet.</code>
       </section>
     </aside>
   </main>
@@ -260,6 +292,8 @@
     const sliders = document.getElementById('sliders');
     let ws = null, connected = false, streaming = false, motionAllowed = false, socketReady = false, stopLatched = false;
     let gripperHardwareEnabled = false, gripperControlEnabled = false, gripperCommandActive = false;
+    let vlaActive = false, vlaLoaded = false, vlaLive = false, vlaLoading = false;
+    let policyJobs = [];
     let gripperTargetPending = false;
     const inputs = [];
     const cards = [];
@@ -373,9 +407,11 @@
         : (gripperCommandActive ? 'COMMAND IN PROGRESS'
           : (gripperControlEnabled ? 'CONTROL ENABLED' : (gripperHardwareEnabled ? 'READY TO ENABLE' : 'CONTROL LOCKED')));
       document.getElementById('enable-gripper').disabled = !connected || !gripperHardwareEnabled || streaming || gripperControlEnabled || gripperCommandActive;
-      document.getElementById('disable-gripper').disabled = !gripperControlEnabled || gripperCommandActive;
-      inputs[6].disabled = !streaming && !gripperControlEnabled;
-      document.getElementById('enable').disabled = !connected || !motionAllowed || !socketReady || streaming || stopLatched || gripperControlEnabled;
+      document.getElementById('disable-gripper').disabled = !gripperControlEnabled || gripperCommandActive || vlaActive;
+      inputs.forEach((input, index) => {
+        input.disabled = vlaActive || (index === 6 && !streaming && !gripperControlEnabled);
+      });
+      document.getElementById('enable').disabled = !connected || !motionAllowed || !socketReady || streaming || stopLatched || gripperControlEnabled || vlaActive;
     }
     function updateRecordingControls(recording = {}) {
       const active = Boolean(recording.active);
@@ -386,6 +422,7 @@
         && !recording.streaming
         && recording.gripper_control_enabled
         && recording.websocket_active
+        && !vlaActive
       );
       const blockedReason = !recording.available
         ? 'Restart the web server with the lerobot_robot_elfin5 environment.'
@@ -395,7 +432,8 @@
             ? 'Keep this control page connected; its WebSocket is not active.'
             : (!recording.gripper_control_enabled
               ? 'Enable gripper-only control first.'
-              : (recording.streaming ? 'Stop the bridge arm stream before recording.' : ''))));
+              : (vlaActive ? 'Stop the VLA policy before recording.'
+                : (recording.streaming ? 'Stop the bridge arm stream before recording.' : '')))));
       document.getElementById('record-start').disabled = !ready || active;
       document.getElementById('record-stop').disabled = !active;
       document.getElementById('record-finish').disabled = !datasetOpen || active;
@@ -409,6 +447,95 @@
             ? `Dataset open · ${recording.episodes_saved || 0} episode(s) saved${path}${blockedReason ? ` · ${blockedReason}` : ''}`
             : (recording.root ? `Last dataset: ${recording.root}` : (blockedReason || 'Ready to record.'))));
       document.getElementById('record-status').textContent = text;
+    }
+    function updateVlaControls(policy = {}) {
+      vlaActive = Boolean(policy.active);
+      vlaLive = Boolean(policy.live);
+      vlaLoaded = Boolean(policy.loaded);
+      vlaLoading = Boolean(policy.loading);
+      const checkpointSelected = Boolean(document.getElementById('vla-checkpoint').value);
+      const ready = connected && socketReady && !streaming && !gripperControlEnabled && !vlaActive;
+      const blockedReason = !policy.available
+        ? 'Start the web app with the LeRobot environment.'
+        : (!connected
+          ? 'Connect to the robot first.'
+          : (!socketReady
+            ? 'The control WebSocket is not connected.'
+            : (streaming
+              ? 'Stop manual ServoJ/ServoP first.'
+              : (gripperControlEnabled
+                ? 'Disable gripper-only mode first.'
+                : (!motionAllowed
+                  ? 'Restart with ELFIN_SERVO_ALLOW_MOTION=true for live motion.'
+                  : (!gripperHardwareEnabled
+                    ? 'Restart with ELFIN_SERVO_ALLOW_GRIPPER=true for live gripper actions.'
+                    : ''))))));
+      document.getElementById('vla-load').disabled = vlaLoading || vlaActive || !policy.available || !checkpointSelected;
+      document.getElementById('vla-dry-run').disabled = !vlaLoaded || !ready;
+      document.getElementById('vla-live').disabled = !vlaLoaded || !ready || !motionAllowed || !gripperHardwareEnabled || !document.getElementById('confirm').checked || !document.getElementById('confirm-gripper').checked;
+      document.getElementById('vla-stop').disabled = !vlaActive;
+      document.getElementById('vla-unload').disabled = !vlaLoaded || vlaActive || vlaLoading;
+      document.getElementById('vla-refresh-jobs').disabled = vlaActive || vlaLoading;
+      document.getElementById('vla-checkpoint').disabled = vlaActive || vlaLoading;
+      document.getElementById('vla-task').disabled = vlaActive || vlaLoading;
+      document.getElementById('vla-device').disabled = vlaActive || vlaLoading;
+      document.getElementById('vla-chunk-actions').disabled = vlaActive || vlaLoading;
+      document.getElementById('vla-dataset-root').disabled = vlaActive || vlaLoading;
+      document.getElementById('vla-dataset-repo-id').disabled = vlaActive || vlaLoading;
+      const text = policy.error
+        ? `VLA error: ${policy.error}`
+        : (vlaLoading ? 'Loading checkpoint and processors…'
+          : (vlaActive ? `VLA ${vlaLive ? 'LIVE' : 'DRY RUN'} · ${policy.job_name || ''} · ${policy.device || ''} · ${policy.actions_buffered || 0} actions queued`
+            : (vlaLoaded ? `Loaded ${policy.job_name || 'checkpoint'} · ${policy.device || ''} · task: ${policy.task || ''}${blockedReason ? ` · ${blockedReason}` : ''}`
+              : (policy.available ? 'Select a trained SmolVLA job, then load it.' : 'Start this web app in the LeRobot environment to load SmolVLA.'))));
+      document.getElementById('vla-status').textContent = text;
+      const predicted = policy.last_prediction;
+      const applied = policy.last_applied;
+      document.getElementById('vla-action-output').textContent = predicted
+        ? `policy [deg/mm] ${JSON.stringify(predicted)} · applied ${JSON.stringify(applied)}`
+        : (vlaActive ? 'Waiting for first policy chunk…' : 'No policy action yet.');
+      document.getElementById('connection').textContent = vlaActive
+        ? `Connected · VLA ${vlaLive ? 'LIVE' : 'DRY RUN'}`
+        : (connected ? (streaming ? `Connected · Servo${policy.stream_mode === 'cartesian' ? 'P' : 'J'} streaming` : (gripperControlEnabled ? 'Connected · gripper-only control' : 'Connected · read-only')) : 'Disconnected');
+      document.getElementById('enable').disabled = !connected || !motionAllowed || !socketReady || streaming || stopLatched || gripperControlEnabled || vlaActive;
+      document.getElementById('control-mode').disabled = !connected || streaming || vlaActive;
+      inputs.forEach((input, index) => {
+        input.disabled = vlaActive || (index === 6 && !streaming && !gripperControlEnabled);
+      });
+    }
+    async function refreshPolicyJobs() {
+      try {
+        const response = await fetch('/api/policy/checkpoints');
+        const result = await response.json();
+        policyJobs = result.checkpoints || [];
+        const select = document.getElementById('vla-checkpoint');
+        select.replaceChildren();
+        if (!policyJobs.length) {
+          const option = document.createElement('option');
+          option.value = ''; option.textContent = result.available ? 'No SmolVLA jobs found' : 'LeRobot environment required';
+          select.append(option);
+          document.getElementById('vla-load').disabled = true;
+          document.getElementById('vla-status').textContent = result.available
+            ? 'No SmolVLA checkpoints found under outputs/train/smolvla_elfin5.'
+            : 'Start this web app in the LeRobot environment to load SmolVLA.';
+          return;
+        }
+        policyJobs.forEach((job, index) => {
+          const option = document.createElement('option');
+          option.value = job.id;
+          option.textContent = `${job.job_name} · ${job.step}`;
+          select.append(option);
+          if (index === 0) select.value = job.id;
+        });
+        select.onchange();
+        document.getElementById('vla-load').disabled = !result.available || vlaActive || vlaLoading;
+        if (!result.available) {
+          document.getElementById('vla-status').textContent =
+            'Checkpoints are listed, but start this web app in the LeRobot environment to load them.';
+        }
+      } catch (e) {
+        document.getElementById('vla-status').textContent = `Cannot list VLA jobs: ${e.message}`;
+      }
     }
     document.getElementById('control-mode').onchange = async event => {
       if (streaming) { event.target.value = controlMode; msg('Stop Servo streaming before changing control space.'); return; }
@@ -469,6 +596,65 @@
         msg(`Dataset finalized at ${result.root}.`);
       } catch (e) { msg(`Could not finalize dataset: ${e.message}`); }
     };
+    document.getElementById('vla-checkpoint').onchange = () => {
+      const selected = policyJobs.find(job => job.id === document.getElementById('vla-checkpoint').value);
+      if (!selected) return;
+      document.getElementById('vla-dataset-root').value = selected.dataset_root || '';
+      document.getElementById('vla-dataset-repo-id').value = selected.dataset_repo_id || '';
+      if (selected.task) document.getElementById('vla-task').value = selected.task;
+    };
+    document.getElementById('vla-refresh-jobs').onclick = () => { void refreshPolicyJobs(); };
+    document.getElementById('vla-load').onclick = async () => {
+      try {
+        const result = await request('/api/policy/load', {
+          checkpoint_id:document.getElementById('vla-checkpoint').value,
+          dataset_root:document.getElementById('vla-dataset-root').value,
+          dataset_repo_id:document.getElementById('vla-dataset-repo-id').value,
+          task:document.getElementById('vla-task').value,
+          device:document.getElementById('vla-device').value,
+          chunk_actions:Number(document.getElementById('vla-chunk-actions').value),
+          refill_actions:Math.min(6, Number(document.getElementById('vla-chunk-actions').value) - 1),
+        });
+        updateVlaControls(result);
+        msg(`Loaded ${result.job_name}; dry-run is available without enabling motion.`);
+      } catch (e) { msg(`Could not load VLA checkpoint: ${e.message}`); }
+    };
+    document.getElementById('vla-dry-run').onclick = async () => {
+      try {
+        const result = await request('/api/policy/start', {mode:'dry-run'});
+        updateVlaControls(result);
+        msg('VLA dry-run active: predictions are logged/displayed; no arm actions are sent.');
+      } catch (e) { msg(`Could not start VLA dry-run: ${e.message}`); }
+    };
+    document.getElementById('vla-live').onclick = async () => {
+      if (!document.getElementById('confirm').checked) {
+        msg('Confirm the workcell and physical E-stop check before live VLA motion.'); return;
+      }
+      if (!document.getElementById('confirm-gripper').checked) {
+        msg('Confirm the gripper work area is clear before live VLA motion.'); return;
+      }
+      try {
+        const result = await request('/api/policy/start', {mode:'live', confirm_safety:true, confirm_gripper:true});
+        updateVlaControls(result);
+        msg('VLA LIVE enabled. The model drives the 15 Hz ServoJ stream; press Space or SOFTWARE STOP to abort.');
+      } catch (e) { msg(`Could not enable VLA live mode: ${e.message}`); }
+    };
+    document.getElementById('vla-stop').onclick = async () => {
+      try {
+        const result = await request('/api/policy/stop');
+        updateVlaControls(result);
+        streaming = false;
+        await refreshStatus();
+        msg('VLA policy stopped. Live stop is latched; reset it before manual arm streaming.');
+      } catch (e) { msg(`Could not stop VLA policy: ${e.message}`); }
+    };
+    document.getElementById('vla-unload').onclick = async () => {
+      try {
+        const result = await request('/api/policy/unload');
+        updateVlaControls(result);
+        msg('VLA checkpoint unloaded.');
+      } catch (e) { msg(`Could not unload VLA checkpoint: ${e.message}`); }
+    };
     async function refreshStatus() {
       const s = await (await fetch('/api/status')).json();
       connected = s.connected; streaming = s.streaming; motionAllowed = s.motion_allowed;
@@ -489,6 +675,7 @@
       document.getElementById('motion').textContent = s.estop_latched ? 'Software stop latched' : (motionAllowed ? 'Motion configured · confirmation required' : 'Motion disabled by server config');
       updateGripperControls(s);
       updateRecordingControls(s.web_recording);
+      updateVlaControls(s.vla_policy);
       document.getElementById('rate').textContent = s.stream_hz;
       document.getElementById('connect').disabled = connected;
     }
@@ -585,9 +772,12 @@
             gripper_command_active: data.gripper_command_active,
           });
           updateRecordingControls(data.web_recording);
-          document.getElementById('connection').textContent = streaming
-            ? `Connected · Servo${controlMode === 'cartesian' ? 'P' : 'J'} streaming`
-            : (gripperControlEnabled ? 'Connected · gripper-only control' : 'Connected · read-only');
+          updateVlaControls(data.vla_policy);
+          document.getElementById('connection').textContent = vlaActive
+            ? `Connected · VLA ${vlaLive ? 'LIVE' : 'DRY RUN'}`
+            : (streaming
+              ? `Connected · Servo${controlMode === 'cartesian' ? 'P' : 'J'} streaming`
+              : (gripperControlEnabled ? 'Connected · gripper-only control' : 'Connected · read-only'));
           document.getElementById('motion').textContent = data.estop_latched ? 'Software stop latched' : (streaming ? `Servo${controlMode === 'cartesian' ? 'P' : 'J'} streaming` : (motionAllowed ? 'Motion configured' : 'Motion disabled by server config'));
           stopLatched = data.estop_latched;
           document.getElementById('control-mode').disabled = !connected || streaming;
@@ -618,12 +808,13 @@
     }
     // Arm actions and gripper-only slider updates share the 15 Hz cadence.
     setInterval(() => {
-      if (ws && ws.readyState === WebSocket.OPEN && streaming) {
+      if (ws && ws.readyState === WebSocket.OPEN && streaming && !vlaActive) {
         ws.send(JSON.stringify({type:'action', mode:controlMode, action:target}));
       } else {
         void sendPendingGripperTarget();
       }
     }, 1000 / 15);
+    void refreshPolicyJobs();
     refreshStatus().catch(e => msg(e.message));
   </script>
 </body>

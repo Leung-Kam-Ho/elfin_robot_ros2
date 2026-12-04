@@ -89,7 +89,10 @@ class ElfinTcpTransport:
         self._connected = True
 
     def read_joint_positions_deg(self) -> list[float]:
-        fields = self.client.request(f"ReadAcsActualPos,{self.robot_id},;")
+        try:
+            fields = self.client.request(f"ReadAcsActualPos,{self.robot_id},;")
+        except ProtocolError as exc:
+            raise ProtocolError(f"ReadAcsActualPos failed: {exc}") from exc
         if len(fields) != 6:
             raise ProtocolError(f"Expected six joint positions, received {fields}")
         positions = [float(value) for value in fields]
@@ -147,7 +150,10 @@ class ElfinTcpTransport:
         command = "PushServoJ,{},{},;".format(
             self.robot_id, ",".join(f"{value:.6f}" for value in values)
         )
-        self.client.request(command)
+        try:
+            self.client.request(command)
+        except ProtocolError as exc:
+            raise ProtocolError(f"PushServoJ failed: {exc}") from exc
 
     def read_cartesian_pose_mm_deg(self) -> list[float]:
         """Read controller TCP pose `[X,Y,Z,RX,RY,RZ]` in mm and degrees."""
@@ -177,7 +183,11 @@ class ElfinTcpTransport:
         """Send the existing Robotiq SetRobotiq TCP command (0–140 mm)."""
         if not self._connected:
             raise RuntimeError("Transport is not connected")
-        self.client.request(format_robotiq_command(position_mm, speed_mm_s, force))
+        command = format_robotiq_command(position_mm, speed_mm_s, force)
+        try:
+            self.client.request(command)
+        except ProtocolError as exc:
+            raise ProtocolError(f"SetRobotiq target {float(position_mm):g} mm failed: {exc}") from exc
 
     def read_gripper_moving(self) -> bool:
         """Read Robotiq busy state; this is not gripper position feedback."""

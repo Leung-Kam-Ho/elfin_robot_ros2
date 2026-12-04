@@ -1,3 +1,5 @@
+import time
+
 import numpy as np
 from fastapi.testclient import TestClient
 
@@ -96,6 +98,72 @@ class FakeRecorder:
     def finish(self):
         if self.recording:
             self.stop_episode()
+
+
+class FakeVlaController:
+    loaded = True
+    job_name = "fake-job"
+    checkpoint = "/fake/checkpoint"
+    dataset_root = "/fake/dataset"
+    dataset_repo_id = "local/fake"
+    task = "test task"
+    device = "cpu"
+    last_error = None
+
+    def __init__(self):
+        self.active = False
+        self.mode = None
+        self.last = None
+
+    def start_run(self, mode, initial_state, **_kwargs):
+        self.active = True
+        self.mode = mode
+        self.last = list(initial_state)
+
+    def next_action(self, _observation, _camera_status):
+        return [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 5.0]
+
+    def clamp_preview(self, action):
+        return list(action)
+
+    def rate_limit_gripper(self, action):
+        return list(action)
+
+    @property
+    def hold_action(self):
+        return self.last
+
+    def note_applied(self, action):
+        self.last = list(action)
+
+    def check_live_freshness(self):
+        pass
+
+    def status(self):
+        return {
+            "loaded": True,
+            "active": self.active,
+            "mode": self.mode,
+            "job_name": self.job_name,
+            "checkpoint": self.checkpoint,
+            "dataset_root": self.dataset_root,
+            "dataset_repo_id": self.dataset_repo_id,
+            "task": self.task,
+            "device": self.device,
+            "chunk_actions": 1,
+            "actions_buffered": 0,
+            "inference_pending": False,
+            "last_prediction": None,
+            "last_applied": self.last,
+            "last_error": None,
+        }
+
+    def stop_run(self):
+        self.active = False
+        self.mode = None
+
+    def close(self):
+        self.stop_run()
 
 
 def test_websocket_routes_cartesian_action_through_servo_p():
@@ -223,3 +291,71 @@ def test_web_recording_captures_joint_gripper_and_camera_samples_without_servoj(
 
             finished = client.post("/api/record/finish")
             assert finished.status_code == 200
+
+
+def test_web_policy_dry_run_uses_live_camera_without_starting_servoj():
+    transport = FakeTransport()
+    robot = Elfin5Robot(
+        transport=transport,
+        camera=FakeCamera(),
+        motion_allowed=True,
+    )
+    with TestClient(create_app(robot)) as client:
+        assert client.post("/api/connect").status_code == 200
+        client.app.state.vla_controller = FakeVlaController()
+        with client.websocket_connect("/ws") as socket:
+            assert socket.receive_json()["type"] == "status"
+            started = client.post("/api/policy/start", json={"mode": "dry-run"})
+            assert started.status_code == 200
+            while True:
+                message = socket.receive_json()
+                if message.get("type") == "telemetry":
+                    break
+            assert message["vla_policy"]["active"] is True
+            assert message["vla_policy"]["live"] is False
+            assert robot.streaming is False
+            stopped = client.post("/api/policy/stop")
+            assert stopped.status_code == 200
+        assert not any(event[0] in ("start", "joint") for event in transport.events)
+
+
+def test_web_policy_live_routes_actions_through_safety_limited_servoj():
+    transport = FakeTransport()
+    robot = Elfin5Robot(
+        transport=transport,
+        camera=FakeCamera(),
+        motion_allowed=True,
+        gripper_allowed=True,
+    )
+    with TestClient(create_app(robot)) as client:
+        assert client.post("/api/connect").status_code == 200
+        client.app.state.vla_controller = FakeVlaController()
+        with client.websocket_connect("/ws") as socket:
+            assert socket.receive_json()["type"] == "status"
+            missing_gripper_confirmation = client.post(
+                "/api/policy/start",
+                json={"mode": "live", "confirm_safety": True},
+            )
+            assert missing_gripper_confirmation.status_code == 400
+            assert robot.streaming is False
+            started = client.post(
+                "/api/policy/start",
+                json={
+                    "mode": "live",
+                    "confirm_safety": True,
+                    "confirm_gripper": True,
+                },
+            )
+            assert started.status_code == 200
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and not any(
+                event[0] == "joint" and event[1] == [1.0] * 6
+                for event in transport.events
+            ):
+                time.sleep(0.01)
+            assert ("joint", [1.0] * 6) in transport.events
+            assert ("gripper", 5.0) in transport.events
+            assert robot.streaming is True
+            stopped = client.post("/api/policy/stop")
+            assert stopped.status_code == 200
+        assert robot.streaming is False
