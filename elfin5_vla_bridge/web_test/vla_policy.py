@@ -20,6 +20,28 @@ CAMERA_RENAME_MAP = {
 }
 
 
+def _mps_available(torch_module: Any) -> bool:
+    backend = getattr(getattr(torch_module, "backends", None), "mps", None)
+    return bool(backend is not None and backend.is_available())
+
+
+def resolve_policy_device(device: str, torch_module: Any) -> str:
+    """Resolve a requested policy device and reject unavailable accelerators."""
+    if device == "auto":
+        if torch_module.cuda.is_available():
+            return "cuda"
+        if _mps_available(torch_module):
+            return "mps"
+        return "cpu"
+    if device not in ("cuda", "mps", "cpu"):
+        raise ValueError("device must be cuda, mps, cpu, or auto")
+    if device == "cuda" and not torch_module.cuda.is_available():
+        raise RuntimeError("CUDA was selected, but PyTorch reports CUDA is unavailable")
+    if device == "mps" and not _mps_available(torch_module):
+        raise RuntimeError("MPS was selected, but PyTorch's MPS backend is unavailable")
+    return device
+
+
 class SmolVLAPolicyRuntime:
     """One loaded policy whose worker predicts chunks from web-server camera/state frames."""
 
@@ -86,8 +108,7 @@ class SmolVLAPolicyRuntime:
 
         import torch
 
-        if device == "auto":
-            device = "cuda" if torch.cuda.is_available() else "cpu"
+        device = resolve_policy_device(device, torch)
         checkpoint_path = Path(checkpoint).expanduser().resolve()
         if not (checkpoint_path / "config.json").is_file():
             raise FileNotFoundError(f"Checkpoint has no config.json: {checkpoint_path}")
@@ -117,6 +138,10 @@ class SmolVLAPolicyRuntime:
         if config.type != "smolvla":
             raise ValueError(f"Selected checkpoint is {config.type!r}, not SmolVLA")
         config.device = device
+        if device == "mps":
+            # MPS support for bf16/autocast varies across macOS and PyTorch versions.
+            config.dtype = torch.float32
+            config.use_amp = False
         config.pretrained_path = checkpoint_path
         policy = make_policy(
             config,

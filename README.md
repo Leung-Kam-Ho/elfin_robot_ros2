@@ -156,6 +156,16 @@ export JOB_NAME="full_$(date +%Y%m%d_%H%M%S)"
 PYTHONPATH="$PWD" scripts/train_smolvla.sh full
 ```
 
+On Apple Silicon, the training launcher now detects PyTorch MPS and defaults to
+float32, batch size 1, and 16 gradient-accumulation steps. Override these with
+`DEVICE=mps`, `BATCH_SIZE`, and `GRAD_ACCUM_STEPS` if needed. MPS operation
+coverage and speed depend on the macOS/PyTorch versions; this path is best-effort
+and has not been validated on robot hardware. In the web UI, **Auto** selects
+CUDA, then MPS, then CPU; selecting Apple MPS forces float32 inference and
+disables AMP. If PyTorch reports an unsupported MPS operation, the optional
+`PYTORCH_ENABLE_MPS_FALLBACK=1` enables CPU fallback for that operation, at a
+potentially substantial speed cost.
+
 ### Optional transfer initialization from LIBERO
 
 The base above is `lerobot/smolvla_base`. To try the SmolVLA checkpoint

@@ -256,8 +256,8 @@ def create_app(
         if len(task) > 500:
             raise HTTPException(status_code=400, detail="Task instruction must be 500 characters or fewer")
         device = str(payload.get("device", "cuda"))
-        if device not in ("cuda", "cpu", "auto"):
-            raise HTTPException(status_code=400, detail="device must be cuda, cpu, or auto")
+        if device not in ("cuda", "mps", "cpu", "auto"):
+            raise HTTPException(status_code=400, detail="device must be cuda, mps, cpu, or auto")
         try:
             chunk_actions = int(payload.get("chunk_actions", 16))
             refill_actions = int(payload.get("refill_actions", 6))

@@ -54,9 +54,7 @@ read -r AUTO_DEVICE AUTO_DTYPE AUTO_BATCH AUTO_ACCUM AUTO_AMP < <(
   uv run --project lerobot_robot_elfin5 python - <<'PY'
 import torch
 
-if not torch.cuda.is_available():
-    print("cpu float32 2 8 false")
-else:
+if torch.cuda.is_available():
     free_bytes, total_bytes = torch.cuda.mem_get_info()
     free_gib = free_bytes / (1024 ** 3)
     if free_gib >= 48:
@@ -71,6 +69,14 @@ else:
         batch, accum = 1, 16
     bf16 = torch.cuda.is_bf16_supported()
     print("cuda", "bfloat16" if bf16 else "float16", batch, accum, "true")
+else:
+    mps = getattr(getattr(torch, "backends", None), "mps", None)
+    if mps is not None and mps.is_available():
+        # MPS memory is shared with macOS and its support for mixed precision
+        # varies; start conservatively and let users override batch settings.
+        print("mps float32 1 16 false")
+    else:
+        print("cpu float32 2 8 false")
 PY
 )
 
@@ -95,6 +101,9 @@ echo "Dataset: $DATASET_REPO_ID ($DATASET_ROOT)"
 echo "Device/dtype: $DEVICE / $TRAIN_DTYPE; batch=$BATCH_SIZE; gradient accumulation=$GRAD_ACCUM_STEPS"
 echo "Starting checkpoint: $PRETRAINED_PATH"
 echo "Steps: $STEPS; output: $OUTPUT_DIR"
+if [[ "$DEVICE" == "mps" ]]; then
+  echo "MPS is best-effort; using conservative float32 settings unless overridden."
+fi
 
 PYTHONPATH="$PYTHONPATH" uv run --project lerobot_robot_elfin5 lerobot-train \
   --policy.type=smolvla \
