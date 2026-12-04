@@ -166,6 +166,21 @@ disables AMP. If PyTorch reports an unsupported MPS operation, the optional
 `PYTORCH_ENABLE_MPS_FALLBACK=1` enables CPU fallback for that operation, at a
 potentially substantial speed cost.
 
+Example full fine-tune on Apple Silicon, starting from the LIBERO SmolVLA
+checkpoint and using the local Elfin5 dataset:
+
+```sh
+DEVICE=mps TRAIN_DTYPE=float32 USE_AMP=false \
+BATCH_SIZE=1 GRAD_ACCUM_STEPS=16 \
+PRETRAINED_PATH=lerobot/smolvla_libero \
+JOB_NAME="libero_mps_$(date +%Y%m%d_%H%M%S)" \
+PYTHONPATH="$PWD" scripts/train_smolvla.sh full
+```
+
+If an unsupported MPS operation stops training, retry with
+`PYTORCH_ENABLE_MPS_FALLBACK=1` before the command; CPU fallback can make it
+significantly slower.
+
 ### Optional transfer initialization from LIBERO
 
 The base above is `lerobot/smolvla_base`. To try the SmolVLA checkpoint
