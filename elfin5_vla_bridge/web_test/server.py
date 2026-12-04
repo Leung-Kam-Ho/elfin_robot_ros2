@@ -165,6 +165,7 @@ def create_app(
     app.state.websocket_active = False
     app.state.gripper_control_enabled = False
     app.state.gripper_command_active = False
+    app.state.robot_io_lock = asyncio.Lock()
     app.state.recording_factory = recording_factory
     app.state.web_recorder = None
     app.state.web_recording_error = None
@@ -488,7 +489,8 @@ def create_app(
         if app.state.gripper_command_active:
             raise HTTPException(status_code=409, detail="Gripper command is still active")
         try:
-            await run_in_threadpool(driver.check_gripper_ready, True)
+            async with app.state.robot_io_lock:
+                await run_in_threadpool(driver.check_gripper_ready, True)
         except Exception as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         app.state.gripper_control_enabled = True
@@ -527,11 +529,12 @@ def create_app(
             raise HTTPException(status_code=409, detail="Gripper command is already active")
         app.state.gripper_command_active = True
         try:
-            status = await run_in_threadpool(
-                driver.command_gripper_position_mm,
-                payload.get("position_mm"),
-                False,
-            )
+            async with app.state.robot_io_lock:
+                status = await run_in_threadpool(
+                    driver.command_gripper_position_mm,
+                    payload.get("position_mm"),
+                    False,
+                )
             return status
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -735,6 +738,7 @@ def create_app(
                 latest_messages.put_nowait({"_reader_error": str(exc)})
 
         receiver = asyncio.create_task(receive_latest())
+        consecutive_telemetry_errors = 0
         try:
             await websocket.send_json({"type": "status", "status": await status()})
             while True:
@@ -792,7 +796,8 @@ def create_app(
                     vla_action = None
                     controller = app.state.vla_controller
                     if app.state.vla_active and controller is not None:
-                        full_observation = await run_in_threadpool(driver.get_observation)
+                        async with app.state.robot_io_lock:
+                            full_observation = await run_in_threadpool(driver.get_observation)
                         observation = _observation_telemetry(driver, full_observation)
                         camera_status = driver.get_camera_status()
                         vla_action = await run_in_threadpool(
@@ -815,7 +820,28 @@ def create_app(
                             app.state.vla_last_prediction = vla_action
                         app.state.vla_last_applied = applied
                     else:
-                        observation = await run_in_threadpool(driver.get_telemetry)
+                        try:
+                            async with app.state.robot_io_lock:
+                                observation = await run_in_threadpool(driver.get_telemetry)
+                        except RuntimeError as exc:
+                            if driver.streaming or app.state.vla_active:
+                                raise
+                            consecutive_telemetry_errors += 1
+                            LOGGER.warning(
+                                "Skipping read-only telemetry tick after robot read error #%d; "
+                                "recording remains active: %s",
+                                consecutive_telemetry_errors,
+                                exc,
+                            )
+                            last_read = time.monotonic()
+                            await asyncio.sleep(period)
+                            continue
+                        if consecutive_telemetry_errors:
+                            LOGGER.info(
+                                "Robot telemetry recovered after %d consecutive read error(s)",
+                                consecutive_telemetry_errors,
+                            )
+                            consecutive_telemetry_errors = 0
                         camera_status = driver.get_camera_status()
                     last_read = time.monotonic()
                     recorder = app.state.web_recorder

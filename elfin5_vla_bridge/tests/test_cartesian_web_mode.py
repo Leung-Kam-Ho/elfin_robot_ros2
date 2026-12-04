@@ -50,6 +50,18 @@ class FakeTransport:
         pass
 
 
+class OneShotReadFailureTransport(FakeTransport):
+    def __init__(self):
+        super().__init__()
+        self.fail_next_joint_read = False
+
+    def read_joint_positions_deg(self):
+        if self.fail_next_joint_read:
+            self.fail_next_joint_read = False
+            raise RuntimeError("temporary empty ReadAcsActualPos response")
+        return super().read_joint_positions_deg()
+
+
 class FakeCamera:
     camera_names = ("top", "wrist")
 
@@ -395,3 +407,40 @@ def test_websocket_disconnect_logs_automatic_recording_stop(caplog):
 
     assert "Web recording auto-stopped because control WebSocket ended" in caplog.text
     assert "client disconnected" in caplog.text
+
+
+def test_transient_joint_read_error_does_not_stop_recording(caplog):
+    transport = OneShotReadFailureTransport()
+    robot = Elfin5Robot(
+        transport=transport,
+        camera=FakeCamera(),
+        gripper_allowed=True,
+    )
+    with caplog.at_level(logging.WARNING, logger="uvicorn.error"):
+        with TestClient(create_app(robot, recording_factory=FakeRecorder)) as client:
+            assert client.post("/api/connect").status_code == 200
+            with client.websocket_connect("/ws") as socket:
+                assert socket.receive_json()["type"] == "status"
+                assert client.post(
+                    "/api/gripper/enable", json={"confirm_safety": True}
+                ).status_code == 200
+                assert client.post(
+                    "/api/record/start", json={"task": "test recording"}
+                ).status_code == 200
+                recorder = client.app.state.web_recorder
+                transport.fail_next_joint_read = True
+
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and not any(
+                    "Skipping read-only telemetry tick" in record.message
+                    for record in caplog.records
+                ):
+                    message = socket.receive_json()
+                    assert message["type"] == "telemetry"
+
+                assert any(
+                    "Skipping read-only telemetry tick" in record.message
+                    for record in caplog.records
+                )
+                assert recorder.recording is True
+                assert client.post("/api/record/stop").status_code == 200
