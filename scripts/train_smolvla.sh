@@ -61,9 +61,11 @@ import torch
 if torch.cuda.is_available():
     free_bytes, total_bytes = torch.cuda.mem_get_info()
     free_gib = free_bytes / (1024 ** 3)
-    if free_gib >= 60:
+    if free_gib >= 80:
+        batch, accum = 64, 1
+    elif free_gib >= 50:
         batch, accum = 32, 1
-    elif free_gib >= 40:
+    elif free_gib >= 36:
         batch, accum = 16, 1
     elif free_gib >= 32:
         batch, accum = 8, 2
@@ -87,6 +89,7 @@ PY
 )
 
 STEPS="${TRAIN_STEPS:-$DEFAULT_STEPS}"
+SAVE_FREQ="${SAVE_FREQ:-$STEPS}"
 BATCH_SIZE="${BATCH_SIZE:-$AUTO_BATCH}"
 GRAD_ACCUM_STEPS="${GRAD_ACCUM_STEPS:-$AUTO_ACCUM}"
 DEVICE="${DEVICE:-$AUTO_DEVICE}"
@@ -115,7 +118,7 @@ echo "Training profile: $PROFILE"
 echo "Dataset: $DATASET_REPO_ID ($DATASET_ROOT)"
 echo "Device/dtype: $DEVICE / $TRAIN_DTYPE; batch=$BATCH_SIZE; gradient accumulation=$GRAD_ACCUM_STEPS; image_transforms=$IMAGE_TRANSFORMS ($IMAGE_TRANSFORMS_BACKEND)"
 echo "Starting checkpoint: $PRETRAINED_PATH"
-echo "Steps: $STEPS; output: $OUTPUT_DIR"
+echo "Steps: $STEPS (save every $SAVE_FREQ); output: $OUTPUT_DIR"
 if [[ "$DEVICE" == "mps" ]]; then
   echo "MPS is best-effort; using conservative float32 settings unless overridden."
 fi
@@ -137,7 +140,7 @@ PYTHONPATH="$PYTHONPATH" uv run --project lerobot_robot_elfin5 lerobot-train \
   --batch_size="$BATCH_SIZE" \
   --accelerator.gradient_accumulation.steps="$GRAD_ACCUM_STEPS" \
   --steps="$STEPS" \
-  --save_freq="$STEPS" \
+  --save_freq="$SAVE_FREQ" \
   --output_dir="$OUTPUT_DIR" \
   --job_name="$JOB_NAME" \
   --num_workers="${NUM_WORKERS:-4}" \
