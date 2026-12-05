@@ -61,7 +61,9 @@ import torch
 if torch.cuda.is_available():
     free_bytes, total_bytes = torch.cuda.mem_get_info()
     free_gib = free_bytes / (1024 ** 3)
-    if free_gib >= 48:
+    if free_gib >= 60:
+        batch, accum = 32, 1
+    elif free_gib >= 40:
         batch, accum = 16, 1
     elif free_gib >= 32:
         batch, accum = 8, 2
