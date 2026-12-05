@@ -1,7 +1,8 @@
-"""Local FastAPI/WebSocket test client for the reusable Elfin5 driver.
+"""FastAPI/WebSocket test client for the reusable Elfin5 driver.
 
 Run with ``python -m elfin5_vla_bridge.web_test.server``. The default bind is
-localhost, motion is disabled by default, and connecting is read-only.
+0.0.0.0:8080 (override with ``ELFIN_WEB_HOST=127.0.0.1`` for loopback only),
+motion is disabled by default, and connecting is read-only.
 """
 
 from __future__ import annotations
@@ -122,6 +123,7 @@ def create_app(
                 and controller.loaded
                 and not app.state.vla_active
                 and not driver.streaming
+                and not driver.safety.estop_latched
                 and not app.state.gripper_control_enabled
             ),
             "job_name": controller.job_name if controller is not None else None,
@@ -397,14 +399,18 @@ def create_app(
         controller = app.state.vla_controller
         if not app.state.vla_active or controller is None:
             raise HTTPException(status_code=409, detail="No VLA policy run is active")
-        if app.state.vla_live and driver.streaming:
+        was_live = app.state.vla_live
+        # Clear active flags before awaiting I/O so the 15 Hz WebSocket loop
+        # does not race to dispatch another action while stopping.
+        app.state.vla_active = False
+        app.state.vla_live = False
+        if was_live and driver.streaming:
             try:
-                await run_in_threadpool(driver.stop, True)
+                async with app.state.robot_io_lock:
+                    await run_in_threadpool(driver.stop, False)
             except Exception as exc:
                 app.state.vla_error = str(exc)
         await run_in_threadpool(controller.stop_run)
-        app.state.vla_active = False
-        app.state.vla_live = False
         return vla_status()
 
     @app.post("/api/policy/unload")
@@ -825,23 +831,31 @@ def create_app(
                             full_observation,
                             camera_status,
                         )
-                        if app.state.vla_live:
-                            controller.check_live_freshness()
-                        target = vla_action if vla_action is not None else controller.hold_action
-                        if target is None:
-                            raise SafetyError("VLA has no safe hold target")
-                        if app.state.vla_live:
-                            submitted = controller.rate_limit_gripper(target)
-                            submitted = controller.limit_joint_action(
-                                submitted, driver.safety.commanded_action
-                            )
-                            applied = await run_in_threadpool(driver.send_action, submitted)
-                        else:
-                            applied = await run_in_threadpool(controller.clamp_preview, target)
-                        await run_in_threadpool(controller.note_applied, applied)
-                        if vla_action is not None:
-                            app.state.vla_last_prediction = vla_action
-                        app.state.vla_last_applied = applied
+                        if app.state.vla_active:
+                            if app.state.vla_live:
+                                controller.check_live_freshness()
+                            target = vla_action if vla_action is not None else controller.hold_action
+                            if target is None:
+                                raise SafetyError("VLA has no safe hold target")
+                            if app.state.vla_live and driver.streaming:
+                                submitted = controller.rate_limit_gripper(target)
+                                submitted = controller.limit_joint_action(
+                                    submitted, driver.safety.commanded_action
+                                )
+                                async with app.state.robot_io_lock:
+                                    if app.state.vla_active and app.state.vla_live and driver.streaming:
+                                        applied = await run_in_threadpool(driver.send_action, submitted)
+                                    else:
+                                        applied = None
+                            elif not app.state.vla_live:
+                                applied = await run_in_threadpool(controller.clamp_preview, target)
+                            else:
+                                applied = None
+                            if applied is not None:
+                                await run_in_threadpool(controller.note_applied, applied)
+                                if vla_action is not None:
+                                    app.state.vla_last_prediction = vla_action
+                                app.state.vla_last_applied = applied
                     else:
                         try:
                             async with app.state.robot_io_lock:
@@ -1009,18 +1023,24 @@ app = create_app()
 
 
 def main() -> None:
-    host = os.environ.get("ELFIN_WEB_HOST", "127.0.0.1")
+    host = os.environ.get("ELFIN_WEB_HOST", "0.0.0.0")
     try:
         is_loopback = ipaddress.ip_address(host).is_loopback
     except ValueError:
         is_loopback = host.lower() == "localhost"
-    if not is_loopback and os.environ.get("ELFIN_WEB_ALLOW_REMOTE", "false").lower() not in (
+    if not is_loopback and os.environ.get("ELFIN_WEB_ALLOW_REMOTE", "true").lower() not in (
         "1", "true", "yes", "on"
     ):
         raise SystemExit(
-            "Refusing non-local bind; set ELFIN_WEB_ALLOW_REMOTE=true only on a trusted network"
+            "Refusing non-local bind; set ELFIN_WEB_ALLOW_REMOTE=true or ELFIN_WEB_HOST=127.0.0.1"
         )
     port = _env_int("ELFIN_WEB_PORT", 8080)
+    if not is_loopback:
+        LOGGER.warning(
+            "Binding web UI on %s:%d without authentication; use only on a trusted LAN/Tailscale network",
+            host,
+            port,
+        )
     # MJPEG and WebSocket responses are long-lived; bound shutdown wait so one
     # Ctrl+C can close them cleanly without requiring a second interrupt.
     uvicorn.run(

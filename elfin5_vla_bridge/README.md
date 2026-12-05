@@ -337,7 +337,7 @@ state or robot connection.
 | `ELFIN_SERVO_HZ` | `15` | Fixed action, teleop, and recording rate |
 | `ELFIN_SERVO_MAX_STEP_DEG` | `1.0 at 25 Hz` | Reference joint step, scaled for 15 Hz |
 | `ELFIN_SERVO_WATCHDOG_SEC` | `0.1` | Maximum age of latest target |
-| `ELFIN_WEB_HOST` | `127.0.0.1` | Local server bind address |
+| `ELFIN_WEB_HOST` | `0.0.0.0` | Server bind address (set `127.0.0.1` for loopback only) |
 | `ELFIN_WEB_PORT` | `8080` | Local server port |
 | `ELFIN_CAMERA_WRIST_DEVICE` | `/dev/video0` | Wrist camera V4L2 node |
 | `ELFIN_CAMERA_TOP_DEVICE` | `/dev/video2` | Top/scene camera V4L2 node |

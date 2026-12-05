@@ -378,6 +378,32 @@ def test_web_policy_live_routes_actions_through_safety_limited_servoj():
             assert robot.streaming is True
             stopped = client.post("/api/policy/stop")
             assert stopped.status_code == 200
+            assert robot.streaming is False
+            assert robot.safety.estop_latched is False
+            # Restarting VLA live right after normal Stop VLA should succeed without E-stop reset.
+            restarted = client.post(
+                "/api/policy/start",
+                json={
+                    "mode": "live",
+                    "confirm_safety": True,
+                    "confirm_gripper": True,
+                },
+            )
+            assert restarted.status_code == 200
+            assert robot.streaming is True
+            # Red SOFTWARE STOP (/api/stop) must still latch E-stop and block restart until reset.
+            estop = client.post("/api/stop")
+            assert estop.status_code == 200
+            assert robot.safety.estop_latched is True
+            blocked = client.post(
+                "/api/policy/start",
+                json={
+                    "mode": "live",
+                    "confirm_safety": True,
+                    "confirm_gripper": True,
+                },
+            )
+            assert blocked.status_code == 409
         assert robot.streaming is False
 
 

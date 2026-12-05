@@ -70,7 +70,12 @@ PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
   --joint-speed 1.0
 ```
 
-Pass `--checkpoint outputs/train/smolvla_elfin5/<job>/checkpoints/<step>/pretrained_model` to evaluate a specific checkpoint. Rollout summaries are appended to `outputs/rollout_logs/gazebo_vla_eval.jsonl`.
+```sh
+# List available local checkpoints
+find outputs/train/smolvla_elfin5 -name "config.json" -path "*/pretrained_model/*" | sort
+```
+
+Pass `--checkpoint outputs/train/smolvla_elfin5/<job>/checkpoints/<step>/pretrained_model` to evaluate a specific checkpoint (omit `--checkpoint` to auto-select the default). Rollout summaries are appended to `outputs/rollout_logs/gazebo_vla_eval.jsonl`.
 
 ### 3B. Interactive Web UI in Hybrid Mode (Real Recorded Video + Gazebo Arm)
 

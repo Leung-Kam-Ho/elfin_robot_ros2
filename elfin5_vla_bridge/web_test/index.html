@@ -662,7 +662,7 @@
         updateVlaControls(result);
         streaming = false;
         await refreshStatus();
-        msg('VLA policy stopped. Live stop is latched; reset it before manual arm streaming.');
+        msg('VLA policy stopped. Arm stream stopped cleanly; you can start another run or switch modes.');
       } catch (e) { msg(`Could not stop VLA policy: ${e.message}`); }
     };
     document.getElementById('vla-unload').onclick = async () => {

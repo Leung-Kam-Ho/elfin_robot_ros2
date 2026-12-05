@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 
 from elfin5_vla_bridge.rates import CONTROL_HZ
+from elfin5_vla_bridge.robot.safety import GRIPPER_LIMITS_MM
 
 
 ACTION_NAMES = ("j1", "j2", "j3", "j4", "j5", "j6", "gripper_pos_mm")
@@ -419,6 +420,8 @@ class SmolVLAPolicyRuntime:
     def rate_limit_gripper(self, action: list[float]) -> list[float]:
         target = list(action)
         requested = float(target[6])
+        if math.isfinite(requested):
+            requested = max(GRIPPER_LIMITS_MM[0], min(GRIPPER_LIMITS_MM[1], requested))
         now = time.monotonic()
         if (
             abs(requested - self._last_gripper_target) >= self.gripper_deadband_mm

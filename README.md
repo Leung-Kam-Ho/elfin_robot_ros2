@@ -1,111 +1,492 @@
-Elfin Robot
-======
-
-Chinese version of the README -> [click here](./README%20_cn.md)
+# Elfin5 Robot ROS 2 & VLA Workspace
 
 <p align="center">
-  <img src="docs/images/elfin.png" />
+  <img src="docs/images/elfin.png" alt="Elfin Robot" />
 </p>
 
-ROS 2 support for the Elfin robot. The recommended environment in this repository
-is Ubuntu 20.04 + ROS 2 Foxy, provided as a browser-accessible Docker desktop.
-This README focuses on the Elfin5 TCP workflow: start the stack, read joint state
-over HTTP, and use the host-side `elfin` CLI.
+ROS 2 Foxy (Docker), HansRobot TCP control, Gazebo simulation, and LeRobot / SmolVLA data collection, training, and rollout workspace for the **Elfin5** 6-DoF robotic arm with a **Robotiq 2F-140** gripper and dual UVC RGB cameras (`top` + `wrist`).
 
-For a quick handoff to the current camera, Docker MoveIt, and TUI setup, see
-[docs/current_setup.md](docs/current_setup.md).
+> [!IMPORTANT]
+> **Single-controller rule & safety**: Never run the Docker MoveIt/TCP adapter, the VLA Web UI (`elfin5_vla_bridge`), `scripts/teleop_keyboard.py`, and `lerobot-record` concurrently against the same robot controller. Always keep the physical E-stop within reach when enabling hardware motion or gripper commands; software stop is **not** a safety-rated protective function.
 
-The separate local ServoJ streaming test bridge is documented in
-[elfin5_vla_bridge/README.md](elfin5_vla_bridge/README.md). It is read-only by
-default and does not replace the existing MoveIt/TCP workflow.
+---
 
-For the complete VLA bridge build, recording, dataset, training, rollout, and
-custom-robot adaptation workflow, see the
-[VLA bridge playbook](docs/vla_bridge_playbook.md).
+## Index
 
-## Local ServoJ web test and USB cameras
+- [1. Architecture & Ports Overview](#1-architecture--ports-overview)
+- [2. Prerequisites & Installation](#2-prerequisites--installation)
+  - [2.1 Python Environments (`uv`)](#21-python-environments-uv)
+  - [2.2 USB Cameras & Permissions](#22-usb-cameras--permissions)
+  - [2.3 Environment Configuration (`.env`)](#23-environment-configuration-env)
+- [3. Docker Stack (Hardware MoveIt, RViz, TUI & Joint-State API)](#3-docker-stack-hardware-moveit-rviz-tui--joint-state-api)
+  - [3.1 Build & Start the Hardware Container](#31-build--start-the-hardware-container)
+  - [3.2 Host CLI (`elfin`) & Joint-State HTTP API](#32-host-cli-elfin--joint-state-http-api)
+  - [3.3 Enabling Motion, Arm Speed & Robotiq Gripper](#33-enabling-motion-arm-speed--robotiq-gripper)
+  - [3.4 Terminal UI (`elfin5_robot_tui`)](#34-terminal-ui-elfin5_robot_tui)
+- [4. Gazebo Simulation (Off-Site Testing Without the Robot)](#4-gazebo-simulation-off-site-testing-without-the-robot)
+  - [4.1 Start & Verify Gazebo Sim](#41-start--verify-gazebo-sim)
+  - [4.2 Mode 1 — Replay Recorded Episodes in Gazebo](#42-mode-1--replay-recorded-episodes-in-gazebo)
+  - [4.3 Mode 2 — Hybrid Eval & Web UI (Real Recorded Video + Gazebo Arm)](#43-mode-2--hybrid-eval--web-ui-real-recorded-video--gazebo-arm)
+  - [4.4 Mode 3 — Closed-Loop Gazebo Cameras + Web UI](#44-mode-3--closed-loop-gazebo-cameras--web-ui)
+- [5. Robot Control: VLA Web UI & Keyboard Teleop (15 Hz Direct TCP)](#5-robot-control-vla-web-ui--keyboard-teleop-15-hz-direct-tcp)
+  - [5.1 Web UI Modes (`ServoJ`, `ServoP`, Gripper-Only)](#51-web-ui-modes-servoj-servop-gripper-only)
+  - [5.2 Action, Unit & Safety Contract](#52-action-unit--safety-contract)
+  - [5.3 Terminal Keyboard Teleop & 15 Hz Health Check](#53-terminal-keyboard-teleop--15-hz-health-check)
+- [6. Data Recording, Merging & Replay](#6-data-recording-merging--replay)
+  - [6.1 Option A — Web UI Passive Recording (Teach Pendant + Web Gripper)](#61-option-a--web-ui-passive-recording-teach-pendant--web-gripper)
+  - [6.2 Option B — `lerobot-record` + Keyboard Teleop](#62-option-b--lerobot-record--keyboard-teleop)
+  - [6.3 Merge & Inspect Datasets](#63-merge--inspect-datasets)
+  - [6.4 Replay a Recorded Episode](#64-replay-a-recorded-episode)
+- [7. SmolVLA Training](#7-smolvla-training)
+  - [7.1 CUDA Training (`smoke` & `full`)](#71-cuda-training-smoke--full)
+  - [7.2 Apple Silicon (`MPS`) Training](#72-apple-silicon-mps-training)
+  - [7.3 Transfer Initialization from LIBERO](#73-transfer-initialization-from-libero)
+- [8. SmolVLA Testing & Rollout](#8-smolvla-testing--rollout)
+  - [8.1 Offline & Gazebo Simulation Evaluation](#81-offline--gazebo-simulation-evaluation)
+  - [8.2 Web UI Dry-Run & Live Physical Rollout](#82-web-ui-dry-run--live-physical-rollout)
+- [9. Configuration Reference (`.env` & Ports)](#9-configuration-reference-env--ports)
+- [10. Running Tests & Development](#10-running-tests--development)
+- [11. Troubleshooting](#11-troubleshooting)
+- [12. Additional Docs & Legacy Reference](#12-additional-docs--legacy-reference)
 
-Start the local UI from the repository root with:
+---
 
-```sh
-uv sync
-ELFIN_SERVO_ALLOW_MOTION=true uv run python -m elfin5_vla_bridge.web_test.server
-```
+## 1. Architecture & Ports Overview
 
-Open <http://127.0.0.1:8080/>. The app binds to localhost. Click **Connect
-(read-only)** to read robot state and start the camera captures; the wrist and
-top/scene previews are shown above the joint controls. Physical Robotiq commands
-have a separate opt-in, `ELFIN_SERVO_ALLOW_GRIPPER=true`, and are disabled by
-default. Joint ServoJ actions dispatch six joint targets first and then a
-changed gripper target. The UI offers manual joint ServoJ and Cartesian ServoP modes;
-recording and SmolVLA data remain joint-space. See the bridge README for action
-units, safety behavior, and
-configuration. Do not enable or move the arm or gripper unless you are at the
-robot with the workcell checked and physical E-stop within reach.
+This repository separates **ROS 2 Foxy (Docker)** from **Host Python / LeRobot / SmolVLA (`uv`)**:
 
-On the current host, `/dev/video0` and `/dev/video2` are the image-capture
-interfaces; `/dev/video1` and `/dev/video3` are metadata interfaces, not image
-streams. The default mapping follows the existing wrist-first ordering:
+| Component | Runs Where | Default Endpoint / Port | Purpose |
+| --- | --- | --- | --- |
+| `elfin5` (`compose.yaml`) | Docker (ROS 2 Foxy) | noVNC `http://localhost:6080/` | MoveIt, RViz, `elfin_tcp_driver`, and TUI for hardware |
+| `elfin_web_api` | Docker (`elfin5`) | `http://localhost:5001/` | Read-only Flask `/api/joint-state` & `/healthz` bridge |
+| `elfin5-sim` (`compose.sim.yaml`) | Docker (ROS 2 Foxy) | noVNC `:6080`, TCP `:10004`, HTTP `:6082` | Off-site Gazebo Classic Elfin5 + gripper + dual cameras + HansRobot TCP shim |
+| `elfin5_vla_bridge` Web UI | Host (`uv`) | `http://127.0.0.1:8080/` | 15 Hz ServoJ/ServoP control, camera previews, passive LeRobot recording, and SmolVLA rollout |
+| `scripts/dataset_camera_server.py` | Host (`uv`) | `http://127.0.0.1:6083/` | Streams recorded LeRobot episode frames as MJPEG for hybrid Gazebo testing |
+| `elfin_dev_tools` (`elfin` CLI) | Host (`uv`) | Talks to `:5001` | Read joint state and health status without ROS installed on host |
 
-| Camera | Current capture node | Corresponding by-path link |
+---
+
+## 2. Prerequisites & Installation
+
+- **Docker** with **Docker Compose** (for MoveIt/RViz or Gazebo simulation)
+- **[uv](https://docs.astral.sh/uv/)** on the host
+- **Physical robot (optional)**: Elfin5 control box reachable over TCP (default `192.168.1.63:10003`) and two UVC USB cameras
+- **GPU (recommended for SmolVLA)**: NVIDIA CUDA GPU (or Apple Silicon MPS for best-effort training/inference)
+
+### 2.1 Python Environments (`uv`)
+
+This repo uses two isolated `uv` environments:
+
+1. **Root environment** (host `elfin` CLI, FastAPI web test UI without LeRobot, unit tests):
+   ```sh
+   uv sync
+   ```
+2. **LeRobot / SmolVLA environment** (Python 3.12+ with PyTorch, LeRobot, SmolVLA, dataset recording/merging/replay, and Web UI policy rollout):
+   ```sh
+   uv sync --project lerobot_robot_elfin5 --python 3.12
+   ```
+
+> **Note:** ROS 2 packages (`elfin_tcp_driver`, `elfin5_ros2_gazebo`, `elfin5_ros2_moveit2`, etc.) are built with `colcon` inside Docker, not `uv`.
+
+### 2.2 USB Cameras & Permissions
+
+On the lab Linux host, `/dev/video0` and `/dev/video2` are image-capture nodes (`/dev/video1` and `/dev/video3` are metadata nodes and must not be used):
+
+| Logical Camera | Default Capture Node | Example `by-path` Alias |
 | --- | --- | --- |
-| Wrist | `/dev/video0` | `/dev/v4l/by-path/platform-NVDA8000:02-usb-0:1:1.0-video-index0` |
-| Top / scene | `/dev/video2` | `/dev/v4l/by-path/platform-NVDA8000:00-usb-0:1.2:1.0-video-index0` |
+| `wrist` (`camera2`) | `/dev/video0` | `/dev/v4l/by-path/platform-NVDA8000:02-usb-0:1:1.0-video-index0` |
+| `top` / scene (`camera1`) | `/dev/video2` | `/dev/v4l/by-path/platform-NVDA8000:00-usb-0:1.2:1.0-video-index0` |
 
-The bridge defaults to the simpler `/dev/videoN` paths; the by-path links are
-aliases for those nodes on this host. Device numbers can change and the bridge
-supports overrides with `ELFIN_CAMERA_WRIST_DEVICE` and
-`ELFIN_CAMERA_TOP_DEVICE`. Both
-cameras have generic UVC names, so confirm the physical roles in the preview and
-swap the values if needed. The process user must have read/write access to the
-capture nodes (normally by membership in the `video` group). If required, add
-the user with `sudo usermod -aG video "$USER"`, then log out and back in before
-restarting the server. Capture, teleoperation, and recording target 15 FPS at
-640x480; actual camera rate depends on the supported UVC mode and USB bandwidth.
-
-For the VLA bridge, set `ELFIN_SERVO_HZ=15` in `.env` (the server rejects a
-different rate), and use a 15 Hz health check before collecting data. The bridge
-README contains the keyboard controls, `lerobot-record` pilot command, and replay
-verification steps.
-
-The host keyboard teleop is `uv run python scripts/teleop_keyboard.py`; the
-15 Hz health check is `uv run python scripts/check_15hz_loop.py --seconds 10`.
-Pilot LeRobot record/replay commands, key bindings, action units, and camera
-feature names are in [elfin5_vla_bridge/README.md](elfin5_vla_bridge/README.md).
-
-### Quick SOP
-
-1. Confirm this login has camera access: `id -nG` should include `video`, and
-   `/dev/video0` plus `/dev/video2` should be readable/writable.
-2. Set `ELFIN_TCP_ROBOT_IP`, `ELFIN_SERVO_HZ=15`, and the desired motion/gripper
-   gates in the repository `.env`. The bridge loads `.env` itself; shell exports
-   override it.
-3. For web/UI commissioning, start only this direct-TCP controller client:
-   `uv sync && uv run python -m elfin5_vla_bridge.web_test.server`. Open
-   <http://127.0.0.1:8080/>, click **Connect (read-only)**, and verify both
-   previews/statuses before enabling anything. Enable servos at the pendant,
-   verify the workcell/E-stop, select joint ServoJ or manual Cartesian ServoP,
-   then confirm and enable the selected stream in the UI.
-4. For a LeRobot pilot, stop the web server first so there is only one arm
-   controller client. Run the 15 FPS `lerobot-record` command in the bridge
-   SOP, then replay the saved episode with `scripts/replay_episode.py`.
-
-Do not run the web bridge, LeRobot recorder, MoveIt, or another arm-commanding
-client concurrently against the same controller. Use the physical E-stop for
-emergencies; software stop is not safety-rated.
-
-## SmolVLA fine-tuning and safe Elfin5 rollout
-
-The LeRobot environment includes the SmolVLA dependencies. From the repository
-root, install/update it once:
+Verify access on the host:
 
 ```sh
-uv sync --project lerobot_robot_elfin5 --python 3.12
+id -nG                                          # should include 'video'
+ls -l /dev/video*
+test -r /dev/video0 -a -w /dev/video0 && echo video0-ok
+test -r /dev/video2 -a -w /dev/video2 && echo video2-ok
 ```
 
-LeRobot 0.7.0 training consumes one dataset root. Because your same-task
-recordings are in three folders, first combine them into a new dataset (the
-source folders remain unchanged):
+If permission is denied, add your user to `video` and log out/back in:
+
+```sh
+sudo usermod -aG video "$USER"
+```
+
+Because both UVC cameras report generic names and Linux can renumber `/dev/video*` after replugging, confirm their roles in the Web UI preview and override `ELFIN_CAMERA_WRIST_DEVICE` / `ELFIN_CAMERA_TOP_DEVICE` if swapped.
+
+### 2.3 Environment Configuration (`.env`)
+
+Copy the template once at the repository root:
+
+```sh
+cp .env.example .env
+```
+
+`Elfin5Robot.from_env()` loads `.env` automatically; exported shell variables override `.env`. For initial read-only testing against hardware, set the motion and gripper gates to `false` until the workcell and E-stop are verified:
+
+```dotenv
+ELFIN_TCP_ROBOT_IP=192.168.1.63
+ELFIN_TCP_ROBOT_PORT=10003
+ELFIN_TCP_AUTOSTART=true
+ELFIN_TCP_ALLOW_MOTION=false
+ELFIN_TCP_ALLOW_GRIPPER=false
+ELFIN_JOINT_API_AUTOSTART=true
+ELFIN_JOINT_API_PORT=5001
+ELFIN_JOINT_STATE_MAX_AGE=2.0
+ELFIN_SERVO_ALLOW_MOTION=false
+ELFIN_SERVO_ALLOW_GRIPPER=false
+ELFIN_SERVO_HZ=15
+ELFIN_SERVO_MAX_STEP_DEG=1.0
+ELFIN_SERVO_WATCHDOG_SEC=0.1
+```
+
+---
+
+## 3. Docker Stack (Hardware MoveIt, RViz, TUI & Joint-State API)
+
+Use this stack when operating the physical robot through **MoveIt / RViz / TUI** or reading joint state via HTTP. Stop this container (or disable `ELFIN_TCP_AUTOSTART`) before running the direct-TCP VLA Web UI (`elfin5_vla_bridge`) against the physical controller.
+
+### 3.1 Build & Start the Hardware Container
+
+```sh
+docker compose build
+docker compose up -d
+```
+
+Open the browser desktop at **<http://localhost:6080/>** (default VNC password: `ubuntu`, configurable via `VNC_PASSWORD`). When `ELFIN_TCP_AUTOSTART=true`, MoveIt, RViz, and the robot TUI start automatically inside the desktop.
+
+> **Important:** The TCP adapter never powers on servos. Enable servos from the teach pendant following your site safety procedure.
+
+### 3.2 Host CLI (`elfin`) & Joint-State HTTP API
+
+Read live joint angles from the host without ROS installed:
+
+```sh
+uv run elfin joint-state
+uv run elfin joint-state --watch --interval 0.2
+uv run elfin joint-state --json
+uv run elfin health || echo "robot state is not ready"
+```
+
+Or query the Flask API directly:
+
+```sh
+curl -s http://localhost:5001/api/joint-state | python3 -m json.tool
+curl -s http://localhost:5001/healthz
+```
+
+The API returns HTTP `503` until the first `/joint_states` message arrives or when the newest sample is older than `ELFIN_JOINT_STATE_MAX_AGE` seconds (default `2.0`). To query a remote host, set `ELFIN_API_URL=http://<host>:5001`.
+
+### 3.3 Enabling Motion, Arm Speed & Robotiq Gripper
+
+After clearing the workcell and verifying the physical E-stop, enable the gates in `.env` and recreate the container:
+
+```dotenv
+ELFIN_TCP_ALLOW_MOTION=true
+ELFIN_TCP_ALLOW_GRIPPER=true
+```
+
+```sh
+docker compose up -d --force-recreate
+```
+
+Inside a Docker desktop terminal, you can also call the ROS 2 services directly:
+
+```sh
+# Set controller speed override (1–100%, arm must be idle)
+ros2 service call /elfin_arm/set_speed elfin_robot_msgs/srv/SetFloat64 "{data: 25.0}"
+
+# Move Robotiq 2F-140 gripper: position 0–140 mm, speed 30–250 mm/s, force 10–125
+ros2 service call /elfin_gripper/move elfin_robot_msgs/srv/SetRobotiq \
+  "{position: 70.0, speed: 100.0, force: 25.0}"
+
+# Reset Robotiq gripper
+ros2 service call /elfin_gripper/reset std_srvs/srv/Trigger "{}"
+```
+
+To launch MoveIt/TCP manually instead of autostarting, set `ELFIN_TCP_AUTOSTART=false`, recreate, and run inside the desktop terminal:
+
+```sh
+ros2 launch elfin_tcp_driver elfin5_tcp_moveit.launch.py \
+  robot_ip:=192.168.1.63 robot_port:=10003
+```
+
+### 3.4 Terminal UI (`elfin5_robot_tui`)
+
+Start manually inside a Docker desktop terminal if not autostarted:
+
+```sh
+ros2 run elfin_tcp_driver elfin5_robot_tui --ros-args \
+  -p enable_arm_commands:=true -p enable_gripper_commands:=true
+```
+
+| Key | Action |
+| --- | --- |
+| `j` | Enter 6 joint targets (degrees) and submit to MoveIt |
+| `v` | Set robot speed override (`1–100%`) and MoveIt scaling |
+| `g` | Move gripper: `position_mm [speed] [force]` (e.g. `70 100 25`) |
+| `t` | Toggle gripper between `0 mm` and `140 mm` |
+| `r` | Reset gripper |
+| `s` | Cancel active arm goal |
+| `q` | Quit TUI |
+
+---
+
+## 4. Gazebo Simulation (Off-Site Testing Without the Robot)
+
+Use the isolated Gazebo simulation when you do not have access to the physical Elfin5. It reuses the existing `elfin5-ros2:foxy` image (no rebuild required), does not mount `/dev/video*`, and exposes Gazebo over the **exact same HansRobot TCP + MJPEG interfaces** as hardware so your unmodified `Elfin5Robot`, `SafetyController`, `SmolVLAPolicyRuntime`, Web UI, and replay scripts run untouched.
+
+See [docs/gazebo_vla_sim.md](docs/gazebo_vla_sim.md) for full details.
+
+### 4.1 Start & Verify Gazebo Sim
+
+1. Start the simulation container (stop `compose.yaml` first if it is using port `6080`, or override `SIM_NOVNC_PORT`):
+   ```sh
+   docker compose -f compose.sim.yaml up -d
+   ```
+   *(Set `SIM_GAZEBO_GUI=false` before starting if you want headless mode.)*
+
+2. Check readiness (controllers subscribed, joint state fresh, both cameras streaming):
+   ```sh
+   curl -s http://127.0.0.1:6082/status | python3 -m json.tool
+   ```
+
+3. Open Gazebo GUI in your browser at **<http://localhost:6080/>** (password: `ubuntu`).
+   - Sim TCP server: `127.0.0.1:10004`
+   - Sim cameras & reset API: `http://127.0.0.1:6082/` (`/top.mjpg`, `/wrist.mjpg`, `/top.jpg`, `/wrist.jpg`, `POST /sim/reset`)
+
+4. Stop the simulation when finished:
+   ```sh
+   docker compose -f compose.sim.yaml down
+   ```
+
+### 4.2 Mode 1 — Replay Recorded Episodes in Gazebo
+
+Verify joint kinematics, 15 Hz pacing, overruns, safety clamping, and gripper open/close timing on any recorded episode:
+
+```sh
+set -a && source .env.sim.example && set +a
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python scripts/replay_episode.py \
+  --repo-id local/elfin5-yellow-merged \
+  --root ./data/elfin5-yellow-merged \
+  --episode 0 \
+  --sim-reset-url http://127.0.0.1:6082/sim/reset \
+  --yes
+```
+
+*(Note: `--sim-reset-url` and `--yes` are strictly restricted to `localhost`/`127.0.0.1`.)*
+
+### 4.3 Mode 2 — Hybrid Eval & Web UI (Real Recorded Video + Gazebo Arm)
+
+Because checkpoints trained on office UVC footage see a visual domain gap on synthetic Gazebo renders, **Mode 2** feeds real recorded `top`/`wrist` frames while the simulated Elfin5 provides live joint state and executes predicted actions.
+
+**Automated offline open-loop metrics** (per-joint MAE/RMSE, gripper MAE, chunk boundary jump, latency; add `--execute-sim` to replay predictions in Gazebo):
+
+```sh
+# List available local checkpoints
+find outputs/train/smolvla_elfin5 -name "config.json" -path "*/pretrained_model/*" | sort
+
+# Evaluate a specific checkpoint (omit --checkpoint to auto-select the latest default)
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python scripts/eval_vla_sim.py \
+  --mode offline \
+  --checkpoint outputs/train/smolvla_elfin5/smolvla_base_yellow_object_full/checkpoints/020000/pretrained_model \
+  --episode 0 \
+  --max-frames 150 \
+  --execute-sim
+```
+
+**Automated live 15 Hz hybrid rollout in Gazebo** (tests `SmolVLAPolicyRuntime` chunk alignment, `policy_speed`, `joint_speed`, and `SafetyController`):
+
+```sh
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python scripts/eval_vla_sim.py \
+  --mode hybrid \
+  --checkpoint outputs/train/smolvla_elfin5/libero_transfer_yellow_object_full/checkpoints/020000/pretrained_model \
+  --episode 0 \
+  --max-frames 160 \
+  --policy-speed 1.0 \
+  --joint-speed 1.0
+```
+
+**Interactive Web UI in hybrid mode**:
+
+```sh
+# Terminal 1: serve recorded episode video as MJPEG on port 6083
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python scripts/dataset_camera_server.py \
+  --root ./data/elfin5-yellow-merged \
+  --episode 0 \
+  --port 6083
+```
+
+```sh
+# Terminal 2: start unmodified Web UI pointed at Gazebo TCP (10004) + dataset cameras (6083)
+set -a && source .env.sim.example && set +a
+export ELFIN_CAMERA_TOP_DEVICE=http://127.0.0.1:6083/top.mjpg
+export ELFIN_CAMERA_WRIST_DEVICE=http://127.0.0.1:6083/wrist.mjpg
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python -m elfin5_vla_bridge.web_test.server
+```
+
+Open **<http://127.0.0.1:8080/>** alongside Gazebo at **<http://localhost:6080/>**.
+
+### 4.4 Mode 3 — Closed-Loop Gazebo Cameras + Web UI
+
+Tests the entire system end-to-end (live Gazebo `top`/`wrist` MJPEG streams + Web UI + async SmolVLA inference + Gazebo arm/gripper):
+
+```sh
+# Interactive Web UI with live Gazebo cameras
+set -a && source .env.sim.example && set +a
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python -m elfin5_vla_bridge.web_test.server
+```
+
+```sh
+# Automated closed-loop smoke rollout
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python scripts/eval_vla_sim.py \
+  --mode closed-loop \
+  --episode 0 \
+  --max-frames 90
+```
+
+---
+
+## 5. Robot Control: VLA Web UI & Keyboard Teleop (15 Hz Direct TCP)
+
+The `elfin5_vla_bridge` package communicates directly with the controller over TCP at a standardized **15 Hz** rate (`StartServo` / `PushServoJ` / `PushServoP` / `SetRobotiq`). See [elfin5_vla_bridge/README.md](elfin5_vla_bridge/README.md) for architecture details.
+
+### 5.1 Web UI Modes (`ServoJ`, `ServoP`, Gripper-Only)
+
+Start the Web UI inside the LeRobot environment (recommended — enables recording and SmolVLA rollout in addition to teleop):
+
+```sh
+# Read-only / camera check (safest default)
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python -m elfin5_vla_bridge.web_test.server
+
+# Gripper-only control (for teach-pendant passive recording)
+ELFIN_SERVO_ALLOW_GRIPPER=true PYTHONPATH="$PWD" \
+  uv run --project lerobot_robot_elfin5 \
+  python -m elfin5_vla_bridge.web_test.server
+
+# Full motion + gripper enabled (for teleop / live VLA rollout)
+ELFIN_SERVO_ALLOW_MOTION=true ELFIN_SERVO_ALLOW_GRIPPER=true \
+  PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python -m elfin5_vla_bridge.web_test.server
+```
+
+*(If you only need manual teleop without LeRobot/VLA, `uv run python -m elfin5_vla_bridge.web_test.server` also works from the root environment.)*
+
+Open **<http://127.0.0.1:8080/>** and follow this order:
+
+1. Click **Connect (read-only)** — verifies DCS, reads joint positions, and opens `top`/`wrist` camera previews without starting motion.
+2. Choose one mode (stop the active mode before switching):
+   - **Joint · ServoJ**: absolute joint-angle sliders + keyboard jogs (`[j1..j6 deg, gripper_pos_mm]`).
+   - **Cartesian · ServoP** *(manual teleop only — do not record as joint features)*: absolute controller TCP pose `[X_mm, Y_mm, Z_mm, RX_deg, RY_deg, RZ_deg, gripper_pos_mm]`, anchored to a local `±50 mm` / `±15°` box clamped to `1 mm` / `1°` per tick.
+   - **Gripper-only mode**: check **Gripper area clear** → **Enable gripper-only control** so you can move the arm with the teach pendant while operating the gripper from the browser.
+3. Click **SOFTWARE STOP** (or press `Space`) to send `GrpStop` and latch a software stop; click **Reset software stop** before starting another stream.
+
+### 5.2 Action, Unit & Safety Contract
+
+| Aspect | Specification |
+| --- | --- |
+| Action & state vector | 7-element float32 `[j1, j2, j3, j4, j5, j6, gripper_pos_mm]` (absolute targets, never deltas) |
+| Units | Joints in **degrees**; gripper in **millimetres** (`0` = closed, `140` = fully open) |
+| Control / camera / recording rate | Fixed at **15 Hz** (`ELFIN_SERVO_HZ=15`); cameras are `640×480` RGB `uint8` |
+| Gripper feedback | Command echo only (no physical position sensor); normalized stub feedback in `[0, 1]` |
+| Per-tick joint clamp | `ELFIN_SERVO_MAX_STEP_DEG` (default `1.0°` at 25 Hz reference → `~1.67°` per 15 Hz tick, i.e. `25°/s`) |
+| Watchdog | `ELFIN_SERVO_WATCHDOG_SEC` (default `0.1 s` on hardware; `0.5 s` in sim) latches software stop on stale targets |
+
+### 5.3 Terminal Keyboard Teleop & 15 Hz Health Check
+
+**15 Hz loop & camera health check** (stop the Web UI first):
+
+```sh
+# Read-only observation & camera FPS check
+uv run python scripts/check_15hz_loop.py --seconds 10
+
+# Stationary ServoJ hold test (prompts you to type HOLD)
+ELFIN_SERVO_ALLOW_MOTION=true uv run python scripts/check_15hz_loop.py --seconds 10 --hold-servo
+
+# Also exercise Robotiq open/close (prompts you to type OPEN-CLOSE)
+ELFIN_SERVO_ALLOW_MOTION=true ELFIN_SERVO_ALLOW_GRIPPER=true \
+  uv run python scripts/check_15hz_loop.py --seconds 10 --hold-servo --exercise-gripper
+```
+
+**Standalone terminal keyboard teleop** (stop the Web UI first; prompts for `HOLD`):
+
+```sh
+ELFIN_SERVO_ALLOW_MOTION=true uv run python scripts/teleop_keyboard.py
+```
+
+| Keys | Control (Web UI & Terminal Teleop) |
+| --- | --- |
+| `1`/`a`, `2`/`s`, `3`/`d`, `4`/`f`, `5`/`g`, `6`/`h` | Jog `J1`–`J6` by `±1°` |
+| `[` / `]` | Jog gripper by `±5 mm` |
+| `0` | Hold latest measured pose |
+| `Space` / `Esc` | Latch software stop (`GrpStop`) |
+
+---
+
+## 6. Data Recording, Merging & Replay
+
+All datasets are recorded in native **LeRobot v3.0** format at **15 FPS** with features `observation.state` (7 float32), `action` (7 float32), `observation.images.top` (`480×640×3`), and `observation.images.wrist` (`480×640×3`).
+
+### 6.1 Option A — Web UI Passive Recording (Teach Pendant + Web Gripper)
+
+This is the main workflow used to collect demonstrations (arm moved via teach pendant, gripper operated via browser slider):
+
+1. Stop Docker MoveIt and any other TCP client.
+2. Start the Web UI in the LeRobot environment:
+   ```sh
+   ELFIN_SERVO_ALLOW_GRIPPER=true PYTHONPATH="$PWD" \
+     uv run --project lerobot_robot_elfin5 \
+     python -m elfin5_vla_bridge.web_test.server
+   ```
+3. Open **<http://127.0.0.1:8080/>**, click **Connect (read-only)**, confirm **Gripper area clear**, and click **Enable gripper-only control**.
+4. Place the physical gripper at its starting position (normally `0 mm` / closed or your standard open pose — `gripper_pos_mm` is a command echo).
+5. Enter the task instruction (e.g. `Move the yellow object from the mat to the paper`) and click **Start episode**.
+6. Perform the demonstration with the teach pendant + web gripper slider, then click **Stop and save episode**.
+7. Repeat for additional episodes, then click **Finish dataset**. Datasets are saved under `data/web-recordings/<timestamp>/`.
+
+### 6.2 Option B — `lerobot-record` + Keyboard Teleop
+
+Requires an X11 desktop session (`pynput`). Stop the Web UI first:
+
+```sh
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 lerobot-record \
+  --robot.type=elfin5 \
+  --robot.id=elfin5-pilot \
+  --robot.robot_ip=192.168.1.63 \
+  --robot.robot_port=10003 \
+  --robot.controller_robot_id=0 \
+  --robot.wrist_camera_device=/dev/video0 \
+  --robot.top_camera_device=/dev/video2 \
+  --robot.camera_width=640 \
+  --robot.camera_height=480 \
+  --robot.camera_fps=15 \
+  --robot.control_hz=15 \
+  --robot.allow_motion=true \
+  --robot.allow_gripper=true \
+  --robot.confirm_motion=true \
+  --teleop.type=elfin5_keyboard \
+  --teleop.id=elfin5-keyboard \
+  --dataset.repo_id=local/elfin5-pilot \
+  --dataset.root=./data/elfin5-pilot \
+  --dataset.push_to_hub=false \
+  --dataset.fps=15 \
+  --dataset.num_episodes=1 \
+  --dataset.single_task="Move the yellow object from the mat to the paper" \
+  --dataset.video=true \
+  --display_data=true
+```
+
+### 6.3 Merge & Inspect Datasets
+
+LeRobot local training reads a single dataset root. Merge multiple same-task recording sessions under `data/web-recordings/*` into one dataset without modifying originals:
 
 ```sh
 PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
@@ -114,588 +495,247 @@ PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
   --repo-id local/elfin5-yellow-merged
 ```
 
-The merge helper validates FPS/schema/task labels, then verifies each source is
-readable. One source currently reports 7 episodes in `info.json` but has only 6
-episode-index rows; its saved trailing episode data and video are checked and
-the missing row is reconstructed in a temporary copy before merging. Originals
-are not modified. The expected merged result is **25 episodes / 10,887 frames**
-at 15 FPS. The recovered row has no per-episode image-stat entry; dataset-level
-statistics are retained.
+*(Pass explicit source folder paths as positional arguments if you only want to merge a subset; `--output-root` must be a fresh directory.)*
 
-Set the merged root and local repo ID:
-
-```sh
-export DATASET_ROOT="$PWD/data/elfin5-yellow-merged"
-export DATASET_REPO_ID="local/elfin5-yellow-merged"
-export VLA_TASK="Move the yellow object from the mat to the paper"
-```
-
-Validate the finalized dataset (15 FPS, raw seven-float state/action vectors,
-camera shape/FPS, statistics, and LeRobot episode metadata):
+Validate FPS, feature shapes/order, video readability, and statistics before training:
 
 ```sh
 PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
-  python scripts/inspect_elfin5_dataset.py "$DATASET_ROOT" \
-  --repo-id "$DATASET_REPO_ID"
+  python scripts/inspect_elfin5_dataset.py \
+  "$PWD/data/elfin5-yellow-merged" \
+  --repo-id local/elfin5-yellow-merged
 ```
 
-Use the 5,000-step run to verify the pipeline, not to judge generalization. The
-official SmolVLA guide suggests roughly 50 good demonstrations per task as a
-starting point, spread across task variations; the current 25-episode set is
-still a pilot.
+### 6.4 Replay a Recorded Episode
 
-Run the 5,000-step smoke fine-tune; it uses `lerobot/smolvla_base`, bfloat16
-when supported, and automatically lowers micro-batch size while increasing
-gradient accumulation if free GPU memory is limited:
-
-```sh
-export JOB_NAME="smoke_$(date +%Y%m%d_%H%M%S)"
-PYTHONPATH="$PWD" scripts/train_smolvla.sh smoke
-```
-
-The full profile uses 20,000 steps:
-
-```sh
-export JOB_NAME="full_$(date +%Y%m%d_%H%M%S)"
-PYTHONPATH="$PWD" scripts/train_smolvla.sh full
-```
-
-On Apple Silicon, the training launcher now detects PyTorch MPS and defaults to
-float32, batch size 1, and 16 gradient-accumulation steps. Override these with
-`DEVICE=mps`, `BATCH_SIZE`, and `GRAD_ACCUM_STEPS` if needed. MPS operation
-coverage and speed depend on the macOS/PyTorch versions; this path is best-effort
-and has not been validated on robot hardware. In the web UI, **Auto** selects
-CUDA, then MPS, then CPU; selecting Apple MPS forces float32 inference and
-disables AMP. If PyTorch reports an unsupported MPS operation, the optional
-`PYTORCH_ENABLE_MPS_FALLBACK=1` enables CPU fallback for that operation, at a
-potentially substantial speed cost.
-
-Example full fine-tune on Apple Silicon, starting from the LIBERO SmolVLA
-checkpoint and using the local Elfin5 dataset:
-
-```sh
-DEVICE=mps TRAIN_DTYPE=float32 USE_AMP=false \
-BATCH_SIZE=1 GRAD_ACCUM_STEPS=16 \
-PRETRAINED_PATH=lerobot/smolvla_libero \
-JOB_NAME="libero_mps_$(date +%Y%m%d_%H%M%S)" \
-PYTHONPATH="$PWD" scripts/train_smolvla.sh full
-```
-
-If an unsupported MPS operation stops training, retry with
-`PYTORCH_ENABLE_MPS_FALLBACK=1` before the command; CPU fallback can make it
-significantly slower.
-
-### Optional transfer initialization from LIBERO
-
-The base above is `lerobot/smolvla_base`. To try the SmolVLA checkpoint
-fine-tuned on LIBERO, set `PRETRAINED_PATH=lerobot/smolvla_libero`; the Elfin5
-dataset remains the fine-tuning data. This is a transfer experiment, not a
-drop-in Elfin controller: LIBERO uses a simulated Franka Panda and different
-state/action semantics (EEF deltas rather than this dataset's absolute Elfin
-joint-degree/gripper-mm targets). The shared model can transfer visual/task
-priors, but the arm similarity alone does not guarantee better control.
-
-First verify compatibility with a short run, then inspect its checkpoint in
-dry-run only:
-
-```sh
-PRETRAINED_PATH=lerobot/smolvla_libero JOB_NAME=libero_transfer_smoke \
-TRAIN_STEPS=500 PYTHONPATH="$PWD" scripts/train_smolvla.sh smoke
-```
-
-The current 25-episode Elfin dataset is still a pilot; collect more varied,
-successful Elfin demonstrations before treating a transfer checkpoint as ready
-for physical rollout. Do not fine-tune on `lerobot/libero` directly for this
-Elfin task—the dataset's robot and action space differ.
-
-For policy rollout, run the web app in the LeRobot environment so policy
-inference uses the same camera reconnect workers and Elfin5 driver as the web
-controls:
-
-```sh
-ELFIN_SERVO_ALLOW_GRIPPER=true PYTHONPATH="$PWD" \
-  uv run --project lerobot_robot_elfin5 \
-  python -m elfin5_vla_bridge.web_test.server
-```
-
-In the UI, connect read-only, select the trained job/checkpoint in **SmolVLA
-rollout**, confirm the task text and dataset path, then click **Load checkpoint**.
-Start with **Start dry-run**: it shows predicted, clamped, and measured vectors
-without starting ServoJ. The camera panels are live and use the same frames
-provided to inference. VLA inference runs on a worker; robot actions remain
-15 Hz, per-tick clamped, with a 5 mm / 0.5 s gripper retarget limit.
-Before starting, select **VLA playback speed** and **Joint step limit** (25%,
-50%, 75%, or 100%; the UI defaults to 50% for each). Playback speed stretches
-the policy action timeline and generally reduces replanning frequency; the joint
-setting reduces the existing per-tick arm step cap, never increases it. Both
-dry-run and live use the selected settings. Stop the policy to change them.
-The servo/watchdog and cameras remain at 15 Hz; joint speed does **not** change
-physical gripper speed. Slower motion may reduce wrist-camera blur but does not
-guarantee smooth motion or task success.
-Prefetched chunks are aligned to the observation tick and elapsed time; actions
-that are already in the past are skipped instead of being replayed at a chunk
-handoff. The status shows skipped actions and expired chunks. If inference takes
-longer than the selected chunk horizon, the app holds while requesting a new
-chunk; choose a sufficiently long chunk and investigate inference latency.
-Timing alignment does not guarantee smooth motion or task success.
-
-For physical motion, stop MoveIt/other controller clients, keep an operator at
-the robot with the E-stop reachable, then restart the web server with **both**
-gates enabled (the motion gate is read when the server starts):
+**On the physical robot** (workcell clear, E-stop reachable; prompts you to type `REPLAY`):
 
 ```sh
 ELFIN_SERVO_ALLOW_MOTION=true ELFIN_SERVO_ALLOW_GRIPPER=true \
 PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
-  python -m elfin5_vla_bridge.web_test.server
+  python scripts/replay_episode.py \
+  --repo-id local/elfin5-yellow-merged \
+  --root ./data/elfin5-yellow-merged \
+  --episode 0
 ```
 
-Reconnect in the browser, confirm the workcell/E-stop and gripper-area
-checkboxes, and click **Enable VLA live**. The app requires both the explicit UI confirmation and
-`ELFIN_SERVO_ALLOW_MOTION=true` before it starts ServoJ.
-
-The **SOFTWARE STOP** button or Space requests a latched stop; it is not a
-safety-rated E-stop. Stop the policy before switching back to manual control.
-The web recorder's gripper value remains a command echo, not physical position
-feedback; review state/action semantics before deploying a trained policy.
+**In Gazebo simulation**: see [Mode 1 — Replay Recorded Episodes in Gazebo](#42-mode-1--replay-recorded-episodes-in-gazebo).
 
 ---
 
-## Quick start
+## 7. SmolVLA Training
 
-Requirements:
+Training is wrapped by [scripts/train_smolvla.sh](scripts/train_smolvla.sh), which validates the dataset first, maps `observation.images.top` → `camera1` and `observation.images.wrist` → `camera2`, auto-selects batch size & gradient accumulation from free GPU VRAM, and writes checkpoints under `outputs/train/smolvla_elfin5/<JOB_NAME>/checkpoints/<step>/pretrained_model`.
 
-- Docker with Compose
-- [uv](https://docs.astral.sh/uv/) on the host
-- The Elfin controller reachable over TCP (default `192.168.1.63:10003`)
-- macOS or Linux host for the CLI; the ROS stack stays in Docker
-
-### 1. Configure
+Set your target dataset (defaults automatically to `data/elfin5-yellow-merged` if present):
 
 ```sh
-cp .env.example .env
+export DATASET_ROOT="$PWD/data/elfin5-yellow-merged"
+export DATASET_REPO_ID="local/elfin5-yellow-merged"
 ```
 
-The defaults are read-only: the TCP adapter and HTTP API start with the
-container, but arm and gripper commands stay disabled.
+### 7.1 CUDA Training (`smoke` & `full`)
 
-```dotenv
-ELFIN_TCP_AUTOSTART=true
-ELFIN_TCP_ALLOW_MOTION=false
-ELFIN_TCP_ALLOW_GRIPPER=false
-ELFIN_TCP_ROBOT_IP=192.168.1.63
-ELFIN_TCP_ROBOT_PORT=10003
-ELFIN_JOINT_API_AUTOSTART=true
-ELFIN_JOINT_API_PORT=5001
-ELFIN_JOINT_STATE_MAX_AGE=2.0
+```sh
+# 5,000-step pipeline smoke run (starting from lerobot/smolvla_base)
+JOB_NAME="smoke_$(date +%Y%m%d_%H%M%S)" \
+  PYTHONPATH="$PWD" scripts/train_smolvla.sh smoke
+
+# 20,000-step full fine-tune
+JOB_NAME="full_$(date +%Y%m%d_%H%M%S)" \
+  PYTHONPATH="$PWD" scripts/train_smolvla.sh full
 ```
 
-Change `ELFIN_TCP_ROBOT_IP` if the controller uses a different address.
-`ELFIN_TCP_ALLOW_MOTION` and `ELFIN_TCP_ALLOW_GRIPPER` are described in
-[Enabling motion](#enabling-motion) and [Robotiq gripper](#robotiq-gripper).
+Optional overrides: `TRAIN_STEPS`, `BATCH_SIZE`, `GRAD_ACCUM_STEPS`, `DEVICE`, `TRAIN_DTYPE`, `USE_AMP`, `NUM_WORKERS`, `PRETRAINED_PATH`, `OUTPUT_DIR`.
 
-### 2. Build and start
+### 7.2 Apple Silicon (`MPS`) Training
+
+`train_smolvla.sh` detects PyTorch MPS automatically and defaults to `float32`, `BATCH_SIZE=1`, `GRAD_ACCUM_STEPS=16`, and `USE_AMP=false`:
+
+```sh
+DEVICE=mps TRAIN_DTYPE=float32 USE_AMP=false \
+BATCH_SIZE=1 GRAD_ACCUM_STEPS=16 \
+JOB_NAME="mps_$(date +%Y%m%d_%H%M%S)" \
+PYTHONPATH="$PWD" scripts/train_smolvla.sh full
+```
+
+If PyTorch hits an unsupported MPS op, prefix the command with `PYTORCH_ENABLE_MPS_FALLBACK=1` (slower due to CPU fallback).
+
+### 7.3 Transfer Initialization from LIBERO
+
+To initialize from `lerobot/smolvla_libero` while fine-tuning on your Elfin5 dataset:
+
+```sh
+PRETRAINED_PATH=lerobot/smolvla_libero \
+JOB_NAME="libero_transfer_$(date +%Y%m%d_%H%M%S)" \
+PYTHONPATH="$PWD" scripts/train_smolvla.sh full
+```
+
+*(Note: LIBERO uses Franka Panda EEF deltas whereas Elfin5 uses absolute joint degrees + gripper mm; verify checkpoints offline / in dry-run before physical rollout.)*
+
+---
+
+## 8. SmolVLA Testing & Rollout
+
+### 8.1 Offline & Gazebo Simulation Evaluation
+
+Before running a checkpoint on physical hardware (or whenever working off-site), evaluate it with `scripts/eval_vla_sim.py` (metrics are appended to `outputs/rollout_logs/gazebo_vla_eval.jsonl`). Pass `--checkpoint <path/to/pretrained_model>` to pick a specific checkpoint (omit it to auto-select the default):
+
+```sh
+# List available local checkpoints
+find outputs/train/smolvla_elfin5 -name "config.json" -path "*/pretrained_model/*" | sort
+
+# 1. Offline open-loop accuracy on a recorded episode (no Gazebo required; add --execute-sim to replay in Gazebo)
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python scripts/eval_vla_sim.py \
+  --mode offline \
+  --checkpoint outputs/train/smolvla_elfin5/smolvla_base_yellow_object_full/checkpoints/020000/pretrained_model \
+  --episode 0 \
+  --max-frames 150
+
+# 2. Live 15 Hz hybrid rollout in Gazebo (recorded images + live Gazebo joint state)
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python scripts/eval_vla_sim.py \
+  --mode hybrid \
+  --checkpoint outputs/train/smolvla_elfin5/libero_transfer_yellow_object_full/checkpoints/020000/pretrained_model \
+  --episode 0 \
+  --max-frames 160 \
+  --policy-speed 0.5 \
+  --joint-speed 0.5
+```
+
+*(Tip: if your shell has the root `.venv` activated and `uv` prints a `VIRTUAL_ENV=.venv` warning when using `--project lerobot_robot_elfin5`, run `deactivate` first or prefix the command with `VIRTUAL_ENV=`.)*
+
+### 8.2 Web UI Dry-Run & Live Physical Rollout
+
+1. **Dry-run first (read-only, no arm motion)**:
+   ```sh
+   ELFIN_SERVO_ALLOW_GRIPPER=true PYTHONPATH="$PWD" \
+     uv run --project lerobot_robot_elfin5 \
+     python -m elfin5_vla_bridge.web_test.server
+   ```
+   Open **<http://127.0.0.1:8080/>**, click **Connect (read-only)**, select a checkpoint under **SmolVLA rollout**, confirm the task text and device (`Auto` picks CUDA → MPS → CPU), and click **Load checkpoint**. Choose **VLA playback speed** and **Joint step limit** (`25%`, `50%`, `75%`, or `100%`; defaults to `50%`), then click **Start dry-run** to inspect predicted vs. clamped targets without moving the arm.
+
+2. **Live physical rollout** (stop MoveIt and all other clients, clear the workcell, keep E-stop in hand):
+   ```sh
+   ELFIN_SERVO_ALLOW_MOTION=true ELFIN_SERVO_ALLOW_GRIPPER=true \
+   PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+     python -m elfin5_vla_bridge.web_test.server
+   ```
+   Reconnect in the browser, load the checkpoint, verify **VLA playback speed** and **Joint step limit** (start conservatively at `50%`), check both safety confirmation boxes, and click **Enable VLA live**.
+
+   - Prefetched chunks are aligned to the observation tick and elapsed time; stale past actions are skipped automatically (`actions_skipped` / `chunks_expired` shown in UI).
+   - Gripper targets are rate-limited (`5 mm` deadband / `0.5 s` minimum interval).
+   - Stop the policy (`SOFTWARE STOP` / `Space`) before changing playback/joint speed settings or switching back to manual control.
+
+---
+
+## 9. Configuration Reference (`.env` & Ports)
+
+| Variable | Default | Used By | Description |
+| --- | --- | --- | --- |
+| `ELFIN_TCP_ROBOT_IP` | `192.168.1.63` | Hardware / Bridge | Elfin controller IP (`127.0.0.1` for Gazebo sim) |
+| `ELFIN_TCP_ROBOT_PORT` | `10003` | Hardware / Bridge | Controller TCP port (`10004` for Gazebo sim) |
+| `ELFIN_TCP_ROBOT_ID` | `0` | Bridge / Driver | Robot index in HansRobot protocol |
+| `ELFIN_TCP_AUTOSTART` | `true` | `compose.yaml` | Autostart MoveIt, RViz, and TUI in hardware Docker |
+| `ELFIN_TCP_ALLOW_MOTION` | `false` | `compose.yaml` | Allow MoveIt `MoveBJ` commands in hardware Docker |
+| `ELFIN_TCP_ALLOW_GRIPPER` | `false` | `compose.yaml` | Allow Robotiq ROS service in hardware Docker |
+| `ELFIN_JOINT_API_PORT` | `5001` | `compose.yaml` | Joint-state HTTP API port |
+| `ELFIN_JOINT_STATE_MAX_AGE` | `2.0` | `compose.yaml` | Max seconds before `/api/joint-state` returns `503` |
+| `ELFIN_SERVO_ALLOW_MOTION` | `false` | `elfin5_vla_bridge` | Explicit opt-in for 15 Hz `ServoJ`/`ServoP` motion |
+| `ELFIN_SERVO_ALLOW_GRIPPER` | `false` | `elfin5_vla_bridge` | Explicit opt-in for Robotiq TCP commands |
+| `ELFIN_SERVO_HZ` | `15` | `elfin5_vla_bridge` | Fixed control/teleop/recording rate (must be `15`) |
+| `ELFIN_SERVO_MAX_STEP_DEG` | `1.0` | `elfin5_vla_bridge` | Reference step cap at 25 Hz (scaled to `~1.67°` at 15 Hz) |
+| `ELFIN_SERVO_WATCHDOG_SEC` | `0.1` | `elfin5_vla_bridge` | Max target age before latching software stop |
+| `ELFIN_CAMERA_WRIST_DEVICE` | `/dev/video0` | `elfin5_vla_bridge` | Wrist V4L2 path or HTTP MJPEG URL |
+| `ELFIN_CAMERA_TOP_DEVICE` | `/dev/video2` | `elfin5_vla_bridge` | Top/scene V4L2 path or HTTP MJPEG URL |
+| `ELFIN_WEB_HOST` / `ELFIN_WEB_PORT` | `0.0.0.0` / `8080` | `elfin5_vla_bridge` | Web UI bind address (`0.0.0.0` for LAN/Tailscale access; set `ELFIN_WEB_HOST=127.0.0.1` for loopback only) |
+| `SIM_GAZEBO_GUI` | `true` | `compose.sim.yaml` | Enable Gazebo GUI in noVNC (`false` for headless) |
+| `SIM_TCP_PORT` / `SIM_HTTP_PORT` | `10004` / `6082` | `compose.sim.yaml` | Gazebo Sim TCP & MJPEG/reset HTTP ports |
+
+---
+
+## 10. Running Tests & Development
+
+Run the host unit test suites (`elfin_dev_tools`, `elfin5_vla_bridge`, `elfin_tcp_driver`):
+
+```sh
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 uv run pytest
+# Or target only the VLA bridge tests:
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 uv run pytest elfin5_vla_bridge/tests
+```
+
+*(Prefixing `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` avoids plugin conflicts if a host ROS 2 installation is sourced in your shell.)*
+
+To apply ROS package changes to the hardware Docker image (`compose.yaml`), rebuild the image:
 
 ```sh
 docker compose build
-docker compose up -d
+docker compose up -d --force-recreate
 ```
 
-Open <http://localhost:6080/> for the desktop. The default VNC password is
-`ubuntu`; set `VNC_PASSWORD` before starting to change it.
-
-### 3. Read joint state from the host
-
-Run these from the repository root:
-
-```sh
-uv sync
-uv run elfin joint-state
-uv run elfin joint-state --watch --interval 0.2
-uv run elfin health
-```
-
-`joint-state` prints the latest positions in radians and degrees:
-
-```text
-Elfin joint state   age 0.031s   stamp 2026-11-13T08:53:36.445Z
-
- #  joint                rad         deg
- 1  elfin_joint1    -1.57010     -89.960
- 2  elfin_joint2    -0.79308     -45.440
- 3  elfin_joint3    -2.39316    -137.118
- 4  elfin_joint4    -0.00005      -0.003
- 5  elfin_joint5    -1.55785     -89.258
- 6  elfin_joint6     0.00005       0.003
-```
-
-`--watch` prints one compact sample per interval. `health` exits `0` only when
-fresh joint state is available, so it works in scripts:
-
-```sh
-uv run elfin health || echo "robot state is not ready"
-```
-
-Use `--json` for the raw API response or `--json --watch` for JSON Lines. See
-[elfin_dev_tools/README.md](elfin_dev_tools/README.md) for all CLI options.
-
-### 4. Optional: call the API directly
-
-```sh
-curl -s http://localhost:5001/api/joint-state | python3 -m json.tool
-curl -s http://localhost:5001/healthz
-```
-
-The API returns HTTP 503 until the first joint-state message arrives, or when
-the newest message is older than `ELFIN_JOINT_STATE_MAX_AGE` seconds (default
-`2.0`). The Compose port is controlled by `ELFIN_JOINT_API_PORT` (default
-`5001`).
+*(Note: `compose.sim.yaml` builds a fast local overlay of `elfin5_ros2_gazebo` from your mounted repo on container start, so Gazebo launch/world/xacro/bridge edits do not require rebuilding the Docker image.)*
 
 ---
 
-## Components
+## 11. Troubleshooting
 
-| Component | Runs where | Purpose |
-| --- | --- | --- |
-| `elfin_tcp_driver` | Docker | Talks to the controller over TCP; publishes `/joint_states`; exposes the MoveIt trajectory action, arm speed, and gripper services |
-| `elfin_web_api` | Docker | Flask bridge from `/joint_states` to HTTP (default port `5001`) |
-| `elfin_dev_tools` | Host | `uv`-managed CLI; no ROS or rclpy required |
-| RViz / MoveIt / TUI | Docker | Visualization and interactive control through the VNC desktop |
-
-The host CLI only needs `httpx` and talks to the API:
-
-```sh
-ELFIN_API_URL=http://192.168.1.10:5001 uv run elfin joint-state
-```
-
-### Python tooling
-
-The repository root is the single `elfin-robot` uv project. It manages the
-host CLI and Flask dependency used by the joint-state API:
-
-| Python component | Purpose |
+| Symptom | Cause & Fix |
 | --- | --- |
-| `elfin-robot` (root) | Host-side `elfin` CLI (`elfin_dev_tools` package) and shared Python dependencies |
-| `elfin_web_api` | API application code; its Flask dependency is locked at the root |
-
-`uv sync` from the root creates the host environment, so `uv run elfin ...` and
-`uv run pytest` work without changing directories. Docker uses the same root
-`uv.lock` to install the API dependencies into a separate environment with
-access to ROS's system `rclpy`. Install the CLI globally with `uv tool install .`.
-
-The ROS 2 packages are built by colcon, not uv. In particular,
-`elfin_tcp_driver` is an `ament_python` package that imports rclpy, which is
-provided by ROS rather than PyPI, so colcon remains responsible for building
-ROS packages.
-
-ROS 2 DDS discovery is loopback-only by default (`ROS_LOCALHOST_ONLY=1`) to keep
-the graph inside the container and avoid Docker bridge-interface discovery
-issues. The host CLI uses the HTTP API and does not need ROS network access. Set
-`ROS_LOCALHOST_ONLY=0` only if you intentionally need ROS 2 nodes outside the
-container; all ROS processes must use the same setting and domain ID.
+| `elfin joint-state` returns connection refused | Check `docker compose ps` and `docker compose logs elfin5`; confirm `ELFIN_JOINT_API_PORT` (default `5001`). |
+| `elfin health` exits `1` or reports `stale` | TCP adapter cannot reach the controller; check `ELFIN_TCP_ROBOT_IP` and `~/.ros/elfin_tcp_moveit.log` inside the container. |
+| Camera fails to open in Web UI | Verify `/dev/video0` and `/dev/video2` (not metadata nodes `video1`/`video3`) and membership in the `video` group (`id -nG`). |
+| Controller rejects TCP connection | Close competing clients (Docker MoveIt, `nc`, Web UI, `lerobot-record`); the controller accepts one active session. |
+| Gazebo `sim/reset` or TCP reports stale `/joint_states` | Check `curl -s http://127.0.0.1:6082/status` and `docker exec elfin5-gazebo-sim supervisorctl status`; restart with `docker compose -f compose.sim.yaml up -d --force-recreate`. |
+| Gazebo or RViz window renders blank in noVNC | Confirm `LIBGL_ALWAYS_SOFTWARE=1` (already set in `compose.sim.yaml`), or add `security_opt: ["seccomp=unconfined"]` on trusted local setups if needed. |
+| `pytest` fails importing `lark` / `launch_testing` | Run with `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 uv run pytest` so pytest ignores host ROS `launch_testing` entrypoints. |
 
 ---
 
-## TCP protocol adapter
+## 12. Additional Docs & Legacy Reference
 
-The original real-hardware driver uses EtherCAT. `elfin_tcp_driver` is a separate
-adapter for the HansRobot ASCII TCP protocol. It connects as a TCP client to the
-controller and exposes the MoveIt `FollowJointTrajectory` action expected by the
-Elfin5 configuration. It does not use `compose.hardware.yaml` or require raw
-Ethernet access, but the Docker host must be able to route to the controller IP.
-Close any interactive `nc` session first; the controller may accept only one
-client at a time.
+- **Complete VLA Bridge Playbook**: [docs/vla_bridge_playbook.md](docs/vla_bridge_playbook.md)
+- **Gazebo VLA Simulation Guide**: [docs/gazebo_vla_sim.md](docs/gazebo_vla_sim.md)
+- **ServoJ Bridge Internals & SOP**: [elfin5_vla_bridge/README.md](elfin5_vla_bridge/README.md)
+- **Host CLI Reference**: [elfin_dev_tools/README.md](elfin_dev_tools/README.md)
+- **Joint-State API Reference**: [elfin_web_api/README.md](elfin_web_api/README.md)
+- **MoveIt Plugin Tutorial**: [docs/moveit_plugin_tutorial_english.md](docs/moveit_plugin_tutorial_english.md)
+- **Elfin API & Protocol Docs**: [docs/API_description_english.md](docs/API_description_english.md), [docs/Elfin-TCPIP_Communication_Protocol.pdf](docs/Elfin-TCPIP_Communication_Protocol.pdf)
 
-The adapter polls actual joint positions at 20 Hz, including while a trajectory
-is running. State reads and motion requests share the protocol's single
-serialized TCP connection, so feedback traffic can add some waypoint latency.
+<details>
+<summary>Legacy: Native Ubuntu 20.04 + ROS 2 Foxy & Direct EtherCAT Setup</summary>
 
-By default the container's autostart starts the adapter in read-only mode. To
-launch it manually instead, set `ELFIN_TCP_AUTOSTART=false`, recreate the
-container, and run this in a desktop terminal:
+The Docker workflows above are the recommended path. For a legacy native Ubuntu 20.04 + ROS 2 Foxy installation:
 
 ```sh
-ros2 launch elfin_tcp_driver elfin5_tcp_moveit.launch.py \
-  robot_ip:=192.168.1.63 robot_port:=10003
-```
-
-Verify that state is arriving:
-
-```sh
-ros2 topic echo /joint_states
-```
-
-The adapter does **not** power the arm or enable servos. Confirm the controller
-reports normal status and enable the servos through the teach pendant using your
-site's safety procedure.
-
-### Enabling motion
-
-After clearing the work area and verifying the emergency stop, enable
-trajectory execution in `.env` and recreate:
-
-```dotenv
-ELFIN_TCP_ALLOW_MOTION=true
-```
-
-```sh
-docker compose up -d --force-recreate
-```
-
-The adapter maps trajectory waypoints to the protocol's `MoveBJ` endpoint-update
-command and waits for the controller's motion state. TCP execution is **not hard
-real-time** and does not reproduce the EtherCAT driver's timing/servo behavior;
-validate at low speed and do not use it for high-rate servoing or
-safety-critical motion. The existing Elfin Control Panel's EtherCAT
-servo-control path is not replaced by this adapter.
-
-Arm speed can be set while the robot is idle with `/elfin_arm/set_speed` (the
-controller's `SetOverride` command). The value is a percentage from 1 to 100 and
-requires `ELFIN_TCP_ALLOW_MOTION=true`; it does not power on the arm or enable
-servos and is not applied automatically at startup.
-
-```sh
-ros2 service call /elfin_arm/set_speed elfin_robot_msgs/srv/SetFloat64 \
-  "{data: 25.0}"
-```
-
-### Robotiq gripper
-
-The adapter uses the controller's `SetRobotiq`, `RobotiqStatus`, and `RobotIQReset`
-commands. For the Robotiq 2F-140, position is in millimeters and clamped to
-`0–140`, speed to `30–250 mm/s`, and force to `10–125`. It does not query
-`ReadRobotiqPosition`; the TUI displays the last commanded target, not measured
-position. The Elfin5 MoveIt model represents the gripper as a fixed dummy link,
-so this is a direct ROS service, not a gripper joint planned by MoveIt.
-
-Gripper control is disabled by default. Enable it, and optionally motion, in
-`.env` and recreate:
-
-```dotenv
-ELFIN_TCP_ALLOW_GRIPPER=true
-ELFIN_TCP_ALLOW_MOTION=true
-```
-
-```sh
-docker compose up -d --force-recreate
-```
-
-The command service is `/elfin_gripper/move`. It accepts a target position in
-millimeters (0–140 for the 2F-140), speed in mm/s, and force. Set `speed` per
-call to control that move; non-positive speed and force values use the configured
-defaults (250 and 10). Change the default speed for TUI toggles and calls that
-omit speed with `gripper_speed:=<30-250>` at launch; change the default force with
-`gripper_default_force:=<10-125>`.
-
-```sh
-# Move to 70 mm at speed 100, using force 25
-ros2 service call /elfin_gripper/move elfin_robot_msgs/srv/SetRobotiq \
-  "{position: 70.0, speed: 100.0, force: 25.0}"
-
-# Reset the gripper
-ros2 service call /elfin_gripper/reset std_srvs/srv/Trigger "{}"
-```
-
-The gripper path does not check DCS, arm state, or actual gripper position. It
-requires `ELFIN_TCP_ALLOW_GRIPPER=true` and rejects commands while this adapter
-has an arm or gripper command active. The move service waits for `RobotiqStatus`
-to report that motion stopped; the returned message identifies the commanded
-target, not a measured position. The supplied protocol commands do not include a
-gripper stop command; a timeout reports failure but cannot guarantee the gripper
-stopped. Verify the Robotiq interface, direction (which endpoint is open), and
-force behavior at low speed with the work area clear before use. Physical
-gripper behavior has not been tested here.
-
-### Terminal UI
-
-With the TCP MoveIt launch running, start the curses dashboard in a separate
-desktop terminal. Both UI command gates default to disabled; the adapter's
-`ELFIN_TCP_ALLOW_MOTION` and `ELFIN_TCP_ALLOW_GRIPPER` gates must also be enabled
-for commands to succeed.
-
-```sh
-ros2 run elfin_tcp_driver elfin5_robot_tui --ros-args \
-  -p enable_arm_commands:=true -p enable_gripper_commands:=true
-```
-
-The dashboard displays actual arm joint positions and the last commanded gripper
-target (not sensor feedback). Press `v` to set the robot speed override from
-1–100%; this also sets MoveIt's velocity and acceleration scaling for subsequent
-TUI arm moves. The change is sent to the TCP adapter and is rejected while a
-command is active. The initial planning scaling is 10%; the TUI does not change
-the controller override until `v` is used. Press `j` to enter six target joint
-angles; Enter submits them to MoveIt. Press `g` and enter
-`position [speed] [force]` in millimeters; for example, `70 100` commands 70 mm
-at 100 mm/s using the configured default force, and `70 100 25` also sets force
-to 25. Press `t` to toggle the internal target between 0 mm and 140 mm using the
-configured defaults. The first `t` press targets 140 mm; after a successful move,
-the next press targets the opposite endpoint. This toggle does not read the
-gripper position. A blank entry cancels either prompt. Press `r` to reset the
-gripper, `s` to cancel an active arm goal, and `q` to quit. The UI validates
-Elfin5 joint limits; gripper position must be 0–140 mm, speed 30–250 mm/s, and
-force 10–125. Gripper movement cannot be canceled through the supplied TCP
-commands. Use a terminal large enough for the dashboard and keep the physical
-E-stop accessible.
-
-### Auto-start with the desktop
-
-`ELFIN_TCP_AUTOSTART=true` adds MoveIt, RViz, and the TUI to the container
-entrypoint's supervisor configuration. It starts after the VNC display is
-available. MoveIt runs in a visible Terminator window; output is also appended
-to `~/.ros/elfin_tcp_moveit.log` inside the container. Apply `.env` changes
-with:
-
-```sh
-docker compose up -d --force-recreate
-```
-
-`ELFIN_TCP_AUTOSTART=true` does not power on the arm or enable servos. The
-motion/gripper gates only make commands available to ROS clients on the configured
-ROS domain, so enable them only on a trusted network and when that behavior is
-intended. To disable autostart or either gate, set the value to `false` and
-recreate the container.
-
----
-
-## Joint-state HTTP API
-
-`elfin_web_api` runs inside the container so rclpy sees the same ROS graph as the
-TCP adapter. It is managed with `uv` and Flask. Start it manually if autostart is
-disabled:
-
-```sh
-docker compose exec elfin5 /usr/local/bin/elfin_web_api.sh
-```
-
-`GET /api/joint-state` returns joint names, positions in radians and degrees, and
-the message timestamp. It returns HTTP 503 until the first message arrives or
-when the newest message is older than `ELFIN_JOINT_STATE_MAX_AGE` seconds
-(default `2.0`), so a stopped adapter or missing robot connection is visible
-instead of serving stale data.
-
-```json
-{
-  "stale": false,
-  "age_sec": 0.031,
-  "names": ["elfin_joint1", "elfin_joint2", "elfin_joint3",
-            "elfin_joint4", "elfin_joint5", "elfin_joint6"],
-  "positions_deg": [0.0, -30.0, 0.0, 0.0, 0.0, 0.0],
-  "positions": [0.0, -0.5236, 0.0, 0.0, 0.0, 0.0]
-}
-```
-
-`GET /healthz` reports whether fresh state is available. Override
-`ELFIN_JOINT_API_PORT` or `ELFIN_JOINT_STATE_MAX_AGE` in `.env`, then recreate
-with `docker compose up -d --force-recreate`. The API is read-only and uses
-Flask's development server; restrict access to trusted networks. See
-[elfin_web_api/README.md](elfin_web_api/README.md) for local, non-Docker usage.
-
-The root `uv` project manages Python dependencies only; `uv sync` does not build
-ROS packages. colcon remains the ROS build system, including the `ament_python`
-TCP driver that depends on rclpy.
-
----
-
-## Legacy: native ROS installation
-
-The Docker workflow above is the recommended path. The original native setup
-targets Ubuntu 20.04 + ROS Foxy.
-
-### Install dependencies
-
-```sh
-sudo apt-get install ros-foxy-joint-trajectory-controller
-sudo apt-get install ros-foxy-controller-manager
-sudo apt-get install ros-foxy-trajectory-msgs
-sudo apt-get install ros-foxy-gazebo-ros2-control*
-sudo apt-get install ros-foxy-joint-state-controller
-sudo apt-get install ros-foxy-position-controllers
-sudo apt-get install build-essential libgtk-3-dev
+sudo apt-get update && sudo apt-get install -y \
+  ros-foxy-joint-trajectory-controller ros-foxy-controller-manager \
+  ros-foxy-trajectory-msgs ros-foxy-gazebo-ros2-control \
+  ros-foxy-joint-state-controller ros-foxy-position-controllers \
+  ros-foxy-moveit build-essential libgtk-3-dev
 sudo pip3 install wxpython transforms3d
-sudo apt-get update
-sudo apt-get install ros-foxy-moveit
-```
 
-### Build from source
-
-```sh
-cd ~/catkin_ws/src
-git clone -b foxy_ethercat https://github.com/huayan-robotics/elfin_robot_ros2.git
-cd ..
-colcon build
+colcon build --packages-select \
+  elfin_description elfin_robot_msgs soem_ros2 elfin_ethercat_driver \
+  elfin_ros_control elfin_robot_bringup elfin5_ros2_gazebo \
+  elfin5_ros2_moveit2 elfin_tcp_driver elfin_basic_api
 source install/setup.bash
 ```
 
-### Gazebo simulation
-
-Launch files are available for Elfin3, Elfin5, and Elfin10. The examples below use
-Elfin3; replace the prefix as needed.
-
+**Native Gazebo + MoveIt (Elfin5)**:
 ```sh
-ros2 launch elfin3_ros2_moveit2 elfin3.launch.py
-ros2 launch elfin3_ros2_moveit2 elfin3_basic_api.launch.py
-ros2 launch elfin_basic_api fake_elfin_gui.launch.py
+ros2 launch elfin5_ros2_gazebo elfin5_gazebo.launch.py
+# Or full MoveIt demo:
+ros2 launch elfin5_ros2_moveit2 elfin5.launch.py
 ```
 
-Tutorial: [docs/moveit_plugin_tutorial_english.md](docs/moveit_plugin_tutorial_english.md).
-When planning, set the start state to current first.
-
-### EtherCAT real hardware
-
-Put the vendor-provided `elfin_drivers.yaml` into `elfin_robot_bringup/config/`
-and copy its parameters into `elfin_robot_bringup/config/elfin_arm_control.yaml`.
-
-Connect the arm's EtherCAT port to the computer and confirm the interface name
-with `ifconfig` (default `eth0`). If it differs, update
-`elfin_ethernet_name` in `elfin_arm_control.yaml`.
-
-> **Which "LAN" port?** This cable must go to the arm's EtherCAT port.
-> Control-box models have a separate cabinet LAN port that speaks Han's TCP/IP API
-> (default TCP 10003); the joint drives sit behind that cabinet's own EtherCAT
-> master, so this repository's SOEM driver cannot see them through it. See the
-> [TCP adapter](#tcp-protocol-adapter) section for that path.
-
-Set up PREEMPT_RT first ([tutorial](https://wiki.linuxfoundation.org/realtime/documentation/howto/applications/preemptrt_setup)).
-Then bring up the hardware:
-
-```sh
-sudo chrt 10 bash
-ros2 launch elfin3_ros2_moveit2 elfin3_moveit.launch.py
-```
-
-Start RViz, the basic API, and the control panel:
-
-```sh
-sudo su
-ros2 launch elfin3_ros2_moveit2 elfin3_moveit_rviz.launch.py
-ros2 launch elfin3_ros2_moveit2 elfin3_basic_api.launch.py
-ros2 launch elfin_basic_api elfin_gui.launch.py
-```
-
-Enable the servos in the "Elfin Control Panel": press **Servo On** if there is no
-warning, or **Clear Fault** first. Before powering off, press **Servo Off**.
-
-For more information, see [docs/API_description_english.md](docs/API_description_english.md).
-
----
-
-## Troubleshooting
-
-| Symptom | Check |
-| --- | --- |
-| `elfin joint-state` returns connection refused | Container is running (`docker compose ps`) and the API is listening on `ELFIN_JOINT_API_PORT` (`docker compose logs elfin5`, or `docker compose exec elfin5 /usr/local/bin/elfin_web_api.sh`) |
-| `elfin health` exits `1` or reports `stale` | TCP adapter is not connected or the controller is not publishing; check `~/.ros/elfin_tcp_moveit.log` inside the container and the robot IP |
-| API port already in use | Set `ELFIN_JOINT_API_PORT` to another port in `.env` and run `docker compose up -d --force-recreate` |
-| GUI is blank | See the upstream image's `seccomp=unconfined` workaround below |
-| Source changes do not appear | The image is built from this repository into `/app`; re-run `docker compose build` and `docker compose up -d` |
-
-The running container uses the code baked into the image at `/app`, not a live
-mount. Rebuild after changing Python, launch, or C++ files. To rebuild the ROS
-workspace inside the container instead, use:
-
-```sh
-sudo bash -lc 'cd /app && source /opt/ros/foxy/setup.bash && colcon build --merge-install --symlink-install --packages-select elfin_description elfin_robot_msgs soem_ros2 elfin_ethercat_driver elfin_ros_control elfin_robot_bringup elfin5_ros2_gazebo elfin5_ros2_moveit2 elfin_tcp_driver elfin_basic_api --cmake-args -DBUILD_TESTING=OFF'
-```
-
-If Gazebo or another GUI application opens blank, the upstream image documents
-`seccomp=unconfined` as a workaround for some Docker environments. This weakens
-container isolation; apply it only to a trusted local image and only if needed.
+**Direct EtherCAT hardware** *(requires PREEMPT_RT and connecting directly to the arm's EtherCAT port, not the cabinet TCP LAN port)*:
+1. Place the vendor `elfin_drivers.yaml` in `elfin_robot_bringup/config/` and update `elfin_ethernet_name` in `elfin_robot_bringup/config/elfin_arm_control.yaml`.
+2. Bring up the EtherCAT controller and GUI:
+   ```sh
+   sudo chrt 10 bash -lc 'source install/setup.bash && ros2 launch elfin5_ros2_moveit2 elfin5_moveit.launch.py'
+   ros2 launch elfin5_ros2_moveit2 elfin5_moveit_rviz.launch.py
+   ros2 launch elfin5_ros2_moveit2 elfin5_basic_api.launch.py
+   ros2 launch elfin_basic_api elfin_gui.launch.py
+   ```
+</details>

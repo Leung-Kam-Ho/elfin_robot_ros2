@@ -194,3 +194,12 @@ def test_joint_speed_limit_does_not_mask_invalid_targets(runtime):
     controller, _clock = runtime
     with pytest.raises(ValueError, match="outside"):
         controller.limit_joint_action([181.0, 0, 0, 0, 0, 0, 0])
+
+
+def test_rate_limit_gripper_clamps_policy_overshoot_to_valid_range(runtime):
+    controller, clock = runtime
+    controller.start_run("dry-run", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 50.0], max_joint_step_deg=1.0, watchdog_sec=0.1)
+    clock.now += 1.0
+    assert controller.rate_limit_gripper([0.0] * 6 + [-6.5])[6] == 0.0
+    clock.now += 1.0
+    assert controller.rate_limit_gripper([0.0] * 6 + [148.2])[6] == 140.0

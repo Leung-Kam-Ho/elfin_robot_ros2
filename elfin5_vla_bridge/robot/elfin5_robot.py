@@ -263,8 +263,8 @@ class Elfin5Robot:
                 raise
 
     def _start_joint_stream(self) -> None:
-        assert self._last_action is not None
-        hold_action = list(self._last_action)
+        self._last_joint_deg = self.transport.read_joint_positions_deg()
+        hold_action = self.safety.initialize(self._last_joint_deg)
         hold_action[6] = self.gripper.get_target_mm()
         self.transport.start_servo(
             period_sec=1.0 / self.stream_hz, lookahead_sec=0.1

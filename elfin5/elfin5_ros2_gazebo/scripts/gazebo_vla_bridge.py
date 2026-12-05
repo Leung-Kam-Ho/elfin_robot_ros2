@@ -46,6 +46,70 @@ JOINT_LIMITS_DEG = (
 )
 
 
+def _rot_rpy(r, p, y):
+    cr, sr = math.cos(r), math.sin(r)
+    cp, sp = math.cos(p), math.sin(p)
+    cy, sy = math.cos(y), math.sin(y)
+    rx = np.array([[1.0, 0.0, 0.0], [0.0, cr, -sr], [0.0, sr, cr]])
+    ry = np.array([[cp, 0.0, sp], [0.0, 1.0, 0.0], [-sp, 0.0, cp]])
+    rz = np.array([[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]])
+    return rz @ ry @ rx
+
+
+def _tf_xyz_rpy(xyz, rpy):
+    mat = np.eye(4)
+    mat[:3, :3] = _rot_rpy(*rpy)
+    mat[:3, 3] = xyz
+    return mat
+
+
+def _tf_rz(angle_rad):
+    c, s = math.cos(angle_rad), math.sin(angle_rad)
+    mat = np.eye(4)
+    mat[0, 0], mat[0, 1] = c, -s
+    mat[1, 0], mat[1, 1] = s, c
+    return mat
+
+
+def elfin5_fk_mm_deg(joints_deg):
+    """Compute Elfin5 end-link pose [X, Y, Z, RX, RY, RZ] in mm and degrees."""
+    q = [math.radians(float(v)) for v in joints_deg]
+    mat = (
+        _tf_xyz_rpy((0.0, 0.0, 0.22), (0.0, 0.0, 0.0))
+        @ _tf_rz(q[0])
+        @ _tf_xyz_rpy((0.0, 0.0, 0.0), (1.5708, 0.0, 0.0))
+        @ _tf_rz(q[1])
+        @ _tf_xyz_rpy((0.0, 0.38, 0.0), (3.1416, 0.0, 1.5708))
+        @ _tf_rz(q[2])
+        @ _tf_xyz_rpy((0.0, 0.0, 0.0), (1.5708, 0.0, 1.5708))
+        @ _tf_rz(q[3])
+        @ _tf_xyz_rpy((0.0, 0.0, 0.42), (-1.5708, 0.0, 0.0))
+        @ _tf_rz(q[4])
+        @ _tf_xyz_rpy((0.0, 0.0, 0.0), (1.5708, 0.0, 0.0))
+        @ _tf_rz(q[5])
+        @ _tf_xyz_rpy((0.0, 0.0, 0.1565), (0.0, 0.0, 0.0))
+    )
+    x_mm, y_mm, z_mm = (float(mat[i, 3]) * 1000.0 for i in range(3))
+    r = mat[:3, :3]
+    sy = math.hypot(r[0, 0], r[1, 0])
+    if sy > 1e-6:
+        rx = math.atan2(r[2, 1], r[2, 2])
+        ry = math.atan2(-r[2, 0], sy)
+        rz = math.atan2(r[1, 0], r[0, 0])
+    else:
+        rx = math.atan2(-r[1, 2], r[1, 1])
+        ry = math.atan2(-r[2, 0], sy)
+        rz = 0.0
+    return [
+        x_mm,
+        y_mm,
+        z_mm,
+        math.degrees(rx),
+        math.degrees(ry),
+        math.degrees(rz),
+    ]
+
+
 class CameraBuffer:
     """Thread-safe latest JPEG buffer for one ROS image topic."""
 
@@ -327,6 +391,14 @@ class GazeboVlaBridgeNode(Node):
                     return "ReadAcsActualPos,Fail,1001,;"
                 formatted = ",".join("{:.6f}".format(v) for v in joints)
                 return "ReadAcsActualPos,OK,{},;".format(formatted)
+
+            if cmd == "ReadPcsActualPos":
+                joints, ready = self.get_joints_deg()
+                if not ready:
+                    return "ReadPcsActualPos,Fail,1001,;"
+                pose = elfin5_fk_mm_deg(joints)
+                formatted = ",".join("{:.6f}".format(v) for v in pose)
+                return "ReadPcsActualPos,OK,{},;".format(formatted)
 
             if cmd == "StartServo":
                 self.start_servo()

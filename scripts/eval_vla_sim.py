@@ -37,7 +37,7 @@ from elfin5_vla_bridge.rates import (
 )
 from elfin5_vla_bridge.robot.camera_stub import CameraStub
 from elfin5_vla_bridge.robot.elfin5_robot import Elfin5Robot
-from elfin5_vla_bridge.robot.safety import JOINT_NAMES, SafetyController
+from elfin5_vla_bridge.robot.safety import GRIPPER_LIMITS_MM, JOINT_NAMES, SafetyController
 from elfin5_vla_bridge.robot.transport import ElfinTcpTransport
 from elfin5_vla_bridge.web_test.vla_policy import ACTION_NAMES, SmolVLAPolicyRuntime
 
@@ -187,6 +187,11 @@ def run_offline_eval(args, runtime: SmolVLAPolicyRuntime, dataset) -> dict[str, 
     rmse = np.sqrt(np.mean((pred_arr - gt_arr) ** 2, axis=0))
     mae = np.mean(err, axis=0)
 
+    pred_grippers = pred_arr[:, 6]
+    out_of_range_gripper = int(
+        np.sum((pred_grippers < GRIPPER_LIMITS_MM[0]) | (pred_grippers > GRIPPER_LIMITS_MM[1]))
+    )
+
     metrics = {
         "mode": "offline",
         "episode": args.episode,
@@ -202,6 +207,11 @@ def run_offline_eval(args, runtime: SmolVLAPolicyRuntime, dataset) -> dict[str, 
         },
         "mean_joint_mae_deg": round(float(np.mean(mae[:6])), 3),
         "gripper_mae_mm": round(float(mae[6]), 3),
+        "pred_gripper_range_mm": [
+            round(float(np.min(pred_grippers)), 3),
+            round(float(np.max(pred_grippers)), 3),
+        ],
+        "out_of_range_gripper_predictions": out_of_range_gripper,
         "max_chunk_boundary_jump_deg": round(
             float(max(boundary_jumps_deg)) if boundary_jumps_deg else 0.0, 3
         ),
@@ -225,7 +235,9 @@ def run_offline_eval(args, runtime: SmolVLAPolicyRuntime, dataset) -> dict[str, 
             robot.start_streaming("joint")
             next_tick = time.monotonic()
             for pred in pred_actions:
-                applied = robot.send_action(pred)
+                cmd = list(pred)
+                cmd[6] = max(GRIPPER_LIMITS_MM[0], min(GRIPPER_LIMITS_MM[1], float(cmd[6])))
+                applied = robot.send_action(cmd)
                 max_clamp = max(
                     max_clamp,
                     *(abs(r - s) for r, s in zip(pred[:6], applied[:6])),
