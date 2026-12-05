@@ -1,0 +1,25 @@
+services:
+  elfin5-sim:
+    image: elfin5-ros2:foxy
+    container_name: elfin5-gazebo-sim
+    entrypoint: ["/opt/elfin_ws/src/elfin_robot_ros2/docker/elfin_gazebo_entrypoint.sh"]
+    ports:
+      - "${SIM_NOVNC_PORT:-6080}:80"
+      - "${SIM_TCP_PORT:-10004}:10004"
+      - "${SIM_HTTP_PORT:-6082}:6082"
+    shm_size: 2gb
+    environment:
+      PASSWORD: ${VNC_PASSWORD:-ubuntu}
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
+      ROS_LOCALHOST_ONLY: ${ROS_LOCALHOST_ONLY:-1}
+      ELFIN_TCP_AUTOSTART: "false"
+      ELFIN_JOINT_API_AUTOSTART: "false"
+      SIM_GAZEBO_GUI: "${SIM_GAZEBO_GUI:-true}"
+      SIM_TCP_PORT: "${SIM_TCP_PORT:-10004}"
+      SIM_HTTP_PORT: "${SIM_HTTP_PORT:-6082}"
+      SIM_INITIAL_JOINTS_DEG: "${SIM_INITIAL_JOINTS_DEG:-74.09,-33.68,-129.51,-0.07,-84.70,-16.76}"
+      SIM_INITIAL_GRIPPER_MM: "${SIM_INITIAL_GRIPPER_MM:-90.0}"
+      LIBGL_ALWAYS_SOFTWARE: "${LIBGL_ALWAYS_SOFTWARE:-1}"
+    volumes:
+      - .:/opt/elfin_ws/src/elfin_robot_ros2:ro
+    restart: unless-stopped

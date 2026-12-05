@@ -1,0 +1,165 @@
+<?xml version="1.0" ?>
+<sdf version="1.6">
+  <world name="elfin5_vla_world">
+    <plugin name="gazebo_ros_state" filename="libgazebo_ros_state.so">
+      <ros>
+        <namespace>/gazebo</namespace>
+      </ros>
+      <update_rate>10.0</update_rate>
+    </plugin>
+
+    <scene>
+      <ambient>0.65 0.65 0.65 1.0</ambient>
+      <background>0.82 0.84 0.86 1.0</background>
+      <shadows>false</shadows>
+    </scene>
+
+    <include>
+      <uri>model://sun</uri>
+    </include>
+    <include>
+      <uri>model://ground_plane</uri>
+    </include>
+
+    <!-- Black desk surface under the robot base and workcell (visual only to avoid base collision) -->
+    <model name="worktable">
+      <static>true</static>
+      <pose>-0.06 -0.22 -0.0235 0 0 0</pose>
+      <link name="table_link">
+        <visual name="table_top">
+          <geometry>
+            <box>
+              <size>0.70 0.65 0.048</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.08 0.08 0.09 1</ambient>
+            <diffuse>0.12 0.12 0.13 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Blue iFixit-style project mat aligned with the Elfin5 recorded workspace -->
+    <model name="blue_mat">
+      <static>true</static>
+      <pose>-0.08 -0.22 0.002 0 0 0</pose>
+      <link name="mat_link">
+        <visual name="mat_visual">
+          <geometry>
+            <box>
+              <size>0.34 0.24 0.002</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.05 0.35 0.78 1</ambient>
+            <diffuse>0.08 0.45 0.90 1</diffuse>
+            <specular>0.15 0.15 0.15 1</specular>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- White paper target pad on the right/release side of the blue mat -->
+    <model name="white_paper">
+      <static>true</static>
+      <pose>-0.03 -0.21 0.004 0 0 0</pose>
+      <link name="paper_link">
+        <visual name="paper_visual">
+          <geometry>
+            <box>
+              <size>0.13 0.15 0.0015</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.95 0.95 0.95 1</ambient>
+            <diffuse>0.98 0.98 0.98 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Yellow duck-like object positioned near episode 0 grasp coordinates -->
+    <model name="yellow_object">
+      <static>true</static>
+      <pose>-0.15 -0.20 0.022 0 0 0.3</pose>
+      <link name="duck_link">
+        <visual name="duck_body">
+          <pose>0 0 0 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.026</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.95 0.80 0.05 1</ambient>
+            <diffuse>1.0 0.86 0.06 1</diffuse>
+            <specular>0.2 0.2 0.1 1</specular>
+          </material>
+        </visual>
+        <visual name="duck_head">
+          <pose>0.016 0 0.028 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.017</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.95 0.80 0.05 1</ambient>
+            <diffuse>1.0 0.86 0.06 1</diffuse>
+            <specular>0.2 0.2 0.1 1</specular>
+          </material>
+        </visual>
+        <visual name="duck_beak">
+          <pose>0.033 0 0.026 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.012 0.012 0.006</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.95 0.35 0.05 1</ambient>
+            <diffuse>1.0 0.40 0.05 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Static overhead/scene camera mirroring the office top camera viewpoint -->
+    <model name="top_camera_rig">
+      <static>true</static>
+      <pose>0.18 -0.48 0.56 0 0.945 2.30</pose>
+      <link name="top_camera_link">
+        <sensor name="top_camera" type="camera">
+          <always_on>true</always_on>
+          <update_rate>15.0</update_rate>
+          <visualize>false</visualize>
+          <camera name="top">
+            <horizontal_fov>1.05</horizontal_fov>
+            <image>
+              <width>640</width>
+              <height>480</height>
+              <format>R8G8B8</format>
+            </image>
+            <clip>
+              <near>0.05</near>
+              <far>10.0</far>
+            </clip>
+          </camera>
+          <plugin name="top_camera_controller" filename="libgazebo_ros_camera.so">
+            <ros>
+              <namespace>/sim_cameras</namespace>
+              <remapping>image_raw:=top/image_raw</remapping>
+              <remapping>camera_info:=top/camera_info</remapping>
+            </ros>
+            <camera_name>top</camera_name>
+            <frame_name>top_camera_link</frame_name>
+          </plugin>
+        </sensor>
+      </link>
+    </model>
+
+  </world>
+</sdf>

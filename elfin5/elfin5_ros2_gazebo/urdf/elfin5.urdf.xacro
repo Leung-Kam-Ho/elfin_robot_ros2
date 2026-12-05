@@ -4,6 +4,8 @@
 
   <xacro:arg name="use_real_hardware" default="true" />
   <xacro:arg name="use_fake_hardware" default="false" />
+  <xacro:arg name="controller_config" default="$(find elfin5_ros2_gazebo)/config/elfin_arm_controller.yaml" />
+  <xacro:arg name="enable_vla_sim" default="false" />
 
   <!-- Load TRANSMISSION file: -->
   <xacro:include filename="$(find elfin5_ros2_gazebo)/urdf/elfin5_transmission.xacro" />
@@ -19,7 +21,9 @@
     <!-- GAZEBO - ROS2_CONTROL: -->
     <xacro:elfin5_gazebo  
     use_real_hardware="$(arg use_real_hardware)" 
-    use_fake_hardware="$(arg use_fake_hardware)"/>
+    use_fake_hardware="$(arg use_fake_hardware)"
+    controller_config="$(arg controller_config)"
+    enable_sim_gripper="$(arg enable_vla_sim)"/>
     
   <link name="world"/>
   
@@ -460,5 +464,10 @@
     <child
       link="elfin_dummy_gripper" />
   </joint>
+
+  <xacro:if value="$(arg enable_vla_sim)">
+    <xacro:include filename="$(find elfin5_ros2_gazebo)/urdf/elfin5_vla_attachments.xacro" />
+    <xacro:elfin5_vla_attachments />
+  </xacro:if>
   
 </robot>

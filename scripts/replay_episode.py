@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import sys
 import time
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +34,16 @@ def main() -> int:
     parser.add_argument("--repo-id", required=True, help="LeRobot dataset repo id")
     parser.add_argument("--root", type=Path, help="Local dataset root")
     parser.add_argument("--episode", type=int, default=0)
+    parser.add_argument(
+        "--sim-reset-url",
+        default=None,
+        help="Optional Gazebo reset endpoint (e.g. http://127.0.0.1:6082/sim/reset) to snap to frame 0 before replay",
+    )
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="Skip interactive REPLAY prompt (allowed ONLY when targeting localhost/127.0.0.1 sim)",
+    )
     args = parser.parse_args()
 
     try:
@@ -68,12 +80,37 @@ def main() -> int:
     robot = Elfin5Robot.from_env()
     if not robot.motion_allowed:
         raise PermissionError("Set ELFIN_SERVO_ALLOW_MOTION=true before physical replay")
+    is_local_sim = robot.transport.client.host in ("127.0.0.1", "localhost", "::1")
+    if args.yes and not is_local_sim:
+        raise PermissionError("--yes is only allowed when targeting a localhost simulation")
+    if args.sim_reset_url:
+        if not is_local_sim:
+            raise PermissionError("--sim-reset-url is only allowed when targeting a localhost simulation")
+        first_state = _vector(dataset[0]["observation.state"], "observation.state")
+        payload = json.dumps(
+            {
+                "joints_deg": first_state[:6],
+                "gripper_mm": first_state[6],
+                "timeout_sec": 4.0,
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            args.sim_reset_url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=6.0) as resp:
+            reset_res = json.loads(resp.read().decode("utf-8"))
+        if not reset_res.get("ok"):
+            raise RuntimeError(f"Sim reset failed: {reset_res}")
     try:
         robot.connect()
         robot.state_vector(robot.get_observation())
-        print("Replay target is a real arm motion; verify the cell and E-stop.")
-        if input("Type REPLAY to continue: ").strip() != "REPLAY":
-            return 1
+        if not args.yes:
+            print("Replay target is a real arm motion; verify the cell and E-stop.")
+            if input("Type REPLAY to continue: ").strip() != "REPLAY":
+                return 1
         robot.start_streaming()
 
         start = time.monotonic()

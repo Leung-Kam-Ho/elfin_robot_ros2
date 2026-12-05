@@ -36,6 +36,7 @@ install(
   DIRECTORY 
     config
     launch
+    scripts
     urdf 
     worlds
   DESTINATION 

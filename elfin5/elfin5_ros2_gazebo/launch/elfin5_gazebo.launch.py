@@ -89,14 +89,26 @@ def generate_launch_description():
         output='screen'
     )
     # Joint TRAJECTORY Controller:
-    load_joint_trajectory_controller = ExecuteProcess(
-        cmd=['ros2', 'control', 'load_start_controller', 'joint_trajectory_controller'],
+    load_elfin_arm_controller = ExecuteProcess(
+        cmd=['ros2', 'control', 'load_start_controller', 'elfin_arm_controller'],
         output='screen'
     )
 
     # ***** RETURN LAUNCH DESCRIPTION ***** #
     return LaunchDescription([
-        gazebo, 
+        RegisterEventHandler(
+            event_handler=OnProcessExit(
+                target_action=spawn_entity,
+                on_exit=[load_joint_state_controller],
+            )
+        ),
+        RegisterEventHandler(
+            event_handler=OnProcessExit(
+                target_action=load_joint_state_controller,
+                on_exit=[load_elfin_arm_controller],
+            )
+        ),
+        gazebo,
         node_robot_state_publisher,
-        spawn_entity
+        spawn_entity,
     ])

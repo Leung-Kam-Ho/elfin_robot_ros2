@@ -4,12 +4,14 @@
 
   <xacro:macro name="elfin5_gazebo" 
     params="use_fake_hardware:=false 
-    use_real_hardware:=true">
+    use_real_hardware:=true
+    controller_config:='$(find elfin5_ros2_gazebo)/config/elfin_arm_controller.yaml'
+    enable_sim_gripper:=false">
 
     <gazebo>
       <plugin filename="libgazebo_ros2_control.so" name="gazebo_ros2_control">
         <robot_sim_type>gazebo_ros2_control/GazeboSystem</robot_sim_type>
-        <parameters>$(find elfin5_ros2_gazebo)/config/elfin_arm_controller.yaml</parameters>
+        <parameters>${controller_config}</parameters>
       </plugin>
     </gazebo>
     
@@ -104,6 +106,25 @@
         <state_interface name="position"/>
         <state_interface name="velocity"/>
       </joint>
+
+      <xacro:if value="${enable_sim_gripper}">
+        <joint name="gripper_left_finger_joint">
+          <command_interface name="position">
+            <param name="min">0.0</param>
+            <param name="max">0.07</param>
+          </command_interface>
+          <state_interface name="position"/>
+          <state_interface name="velocity"/>
+        </joint>
+        <joint name="gripper_right_finger_joint">
+          <command_interface name="position">
+            <param name="min">0.0</param>
+            <param name="max">0.07</param>
+          </command_interface>
+          <state_interface name="position"/>
+          <state_interface name="velocity"/>
+        </joint>
+      </xacro:if>
 
     </ros2_control>
 
