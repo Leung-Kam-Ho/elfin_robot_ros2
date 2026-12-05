@@ -237,6 +237,14 @@ ros2 run elfin_tcp_driver elfin5_robot_tui --ros-args \
 
 Use the isolated Gazebo simulation when you do not have access to the physical Elfin5. It reuses the existing `elfin5-ros2:foxy` image (no rebuild required), does not mount `/dev/video*`, and exposes Gazebo over the **exact same HansRobot TCP + MJPEG interfaces** as hardware so your unmodified `Elfin5Robot`, `SafetyController`, `SmolVLAPolicyRuntime`, Web UI, and replay scripts run untouched.
 
+<p align="center">
+  <img src="docs/images/gazebo_sim_gui.png" alt="Elfin5 Gazebo Simulation GUI" width="90%" />
+</p>
+
+| Virtual `top` Camera (`640×480 @ 15 Hz`) | Virtual `wrist` Camera (`640×480 @ 15 Hz`) |
+| :---: | :---: |
+| ![Gazebo Top Camera](docs/images/gazebo_sim_top.jpg) | ![Gazebo Wrist Camera](docs/images/gazebo_sim_wrist.jpg) |
+
 See [docs/gazebo_vla_sim.md](docs/gazebo_vla_sim.md) for full details.
 
 ### 4.1 Start & Verify Gazebo Sim

@@ -4,8 +4,16 @@ This setup lets you test `elfin5_vla_bridge`, recorded LeRobot datasets (`data/e
 
 Gazebo runs inside the existing `elfin5-ros2:foxy` Docker image (no rebuild needed) and exposes:
 - **noVNC Desktop (Gazebo GUI)**: `http://localhost:6080/` (password: `ubuntu`)
-- **Sim HansRobot ASCII TCP Server**: `127.0.0.1:10004` (`PushServoJ`, `ReadAcsActualPos`, `SetRobotiq`, `GrpStop`, etc.)
+- **Sim HansRobot ASCII TCP Server**: `127.0.0.1:10004` (`PushServoJ`, `ReadAcsActualPos`, `ReadPcsActualPos`, `SetRobotiq`, `GrpStop`, etc.)
 - **Sim Camera & Reset HTTP Server**: `http://127.0.0.1:6082/` (`/top.mjpg`, `/wrist.mjpg`, `/top.jpg`, `/wrist.jpg`, `/status`, `POST /sim/reset`)
+
+<p align="center">
+  <img src="images/gazebo_sim_gui.png" alt="Elfin5 Gazebo Simulation GUI" width="90%" />
+</p>
+
+| Virtual `top` Camera (`640×480 @ 15 Hz`) | Virtual `wrist` Camera (`640×480 @ 15 Hz`) |
+| :---: | :---: |
+| ![Gazebo Top Camera](images/gazebo_sim_top.jpg) | ![Gazebo Wrist Camera](images/gazebo_sim_wrist.jpg) |
 
 ---
 

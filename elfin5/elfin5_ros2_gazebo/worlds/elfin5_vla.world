@@ -14,6 +14,14 @@
       <shadows>false</shadows>
     </scene>
 
+    <gui fullscreen="0">
+      <camera name="user_camera">
+        <pose>0.62 -0.92 0.80 0 0.471 2.273</pose>
+        <view_controller>orbit</view_controller>
+        <projection_type>perspective</projection_type>
+      </camera>
+    </gui>
+
     <include>
       <uri>model://sun</uri>
     </include>
