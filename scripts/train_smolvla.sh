@@ -14,7 +14,9 @@ esac
 
 if [[ -z "${DATASET_ROOT:-}" ]]; then
   DATASET_ROOT=""
-  if [[ -d "$ROOT_DIR/data/elfin5-yellow-merged/meta/episodes" ]]; then
+  if [[ -d "$ROOT_DIR/data/elfin5-yellow-cleaned/meta/episodes" ]]; then
+    DATASET_ROOT="$ROOT_DIR/data/elfin5-yellow-cleaned"
+  elif [[ -d "$ROOT_DIR/data/elfin5-yellow-merged/meta/episodes" ]]; then
     DATASET_ROOT="$ROOT_DIR/data/elfin5-yellow-merged"
   fi
   for candidate in "$ROOT_DIR"/data/web-recordings/*; do
@@ -36,6 +38,8 @@ if [[ -z "${DATASET_REPO_ID:-}" ]]; then
   dataset_name="$(basename "$DATASET_ROOT")"
   if [[ "$DATASET_ROOT" == */data/web-recordings/* ]]; then
     DATASET_REPO_ID="local/elfin5-web-${dataset_name}"
+  elif [[ "$dataset_name" == "elfin5-yellow-cleaned" ]]; then
+    DATASET_REPO_ID="local/elfin5-yellow-cleaned"
   elif [[ "$dataset_name" == "elfin5-yellow-merged" ]]; then
     DATASET_REPO_ID="local/elfin5-yellow-merged"
   elif [[ "$dataset_name" == "elfin5-pilot" ]]; then
@@ -86,6 +90,7 @@ GRAD_ACCUM_STEPS="${GRAD_ACCUM_STEPS:-$AUTO_ACCUM}"
 DEVICE="${DEVICE:-$AUTO_DEVICE}"
 TRAIN_DTYPE="${TRAIN_DTYPE:-$AUTO_DTYPE}"
 USE_AMP="${USE_AMP:-$AUTO_AMP}"
+IMAGE_TRANSFORMS="${IMAGE_TRANSFORMS:-true}"
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 JOB_NAME="${JOB_NAME:-${PROFILE}_${TIMESTAMP}}"
 OUTPUT_DIR="${OUTPUT_DIR:-$ROOT_DIR/outputs/train/smolvla_elfin5/$JOB_NAME}"
@@ -98,7 +103,7 @@ fi
 mkdir -p "$(dirname "$OUTPUT_DIR")"
 echo "Training profile: $PROFILE"
 echo "Dataset: $DATASET_REPO_ID ($DATASET_ROOT)"
-echo "Device/dtype: $DEVICE / $TRAIN_DTYPE; batch=$BATCH_SIZE; gradient accumulation=$GRAD_ACCUM_STEPS"
+echo "Device/dtype: $DEVICE / $TRAIN_DTYPE; batch=$BATCH_SIZE; gradient accumulation=$GRAD_ACCUM_STEPS; image_transforms=$IMAGE_TRANSFORMS"
 echo "Starting checkpoint: $PRETRAINED_PATH"
 echo "Steps: $STEPS; output: $OUTPUT_DIR"
 if [[ "$DEVICE" == "mps" ]]; then
@@ -115,6 +120,7 @@ PYTHONPATH="$PYTHONPATH" uv run --project lerobot_robot_elfin5 lerobot-train \
   --dataset.repo_id="$DATASET_REPO_ID" \
   --dataset.root="$DATASET_ROOT" \
   --dataset.video_backend=pyav \
+  --dataset.image_transforms.enable="$IMAGE_TRANSFORMS" \
   --rename_map='{"observation.images.top":"observation.images.camera1","observation.images.wrist":"observation.images.camera2"}' \
   --batch_size="$BATCH_SIZE" \
   --accelerator.gradient_accumulation.steps="$GRAD_ACCUM_STEPS" \

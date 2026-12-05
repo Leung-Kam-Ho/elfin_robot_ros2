@@ -635,7 +635,7 @@
                     <select id="vla-device"><option value="cuda">CUDA</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option><option value="auto">Auto</option></select>
                   </label>
                   <label>Actions per chunk
-                    <input id="vla-chunk-actions" type="number" min="1" max="50" value="16">
+                    <input id="vla-chunk-actions" type="number" min="1" max="50" value="30">
                   </label>
                 </div>
                 <label>Dataset root
@@ -860,7 +860,7 @@
 
     function updateAdvancedSummary() {
       const dev = document.getElementById('vla-device').value.toUpperCase();
-      const chunk = document.getElementById('vla-chunk-actions').value || '16';
+      const chunk = document.getElementById('vla-chunk-actions').value || '30';
       document.getElementById('vla-adv-summary').textContent = `Advanced · ${dev} · ${chunk} actions/chunk`;
     }
     document.getElementById('vla-device').onchange = updateAdvancedSummary;

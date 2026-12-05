@@ -22,6 +22,8 @@ def infer_repo_id(root: Path) -> str:
         return f"local/elfin5-web-{stamp}"
     if root.name == "elfin5-yellow-merged":
         return "local/elfin5-yellow-merged"
+    if root.name == "elfin5-yellow-cleaned":
+        return "local/elfin5-yellow-cleaned"
     if root.name == "elfin5-pilot":
         return "local/elfin5-pilot"
     raise ValueError(

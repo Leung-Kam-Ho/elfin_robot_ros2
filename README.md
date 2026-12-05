@@ -35,7 +35,7 @@ ROS 2 Foxy (Docker), HansRobot TCP control, Gazebo simulation, and LeRobot / Smo
 - [6. Data Recording, Merging & Replay](#6-data-recording-merging--replay)
   - [6.1 Option A — Web UI Passive Recording (Teach Pendant + Web Gripper)](#61-option-a--web-ui-passive-recording-teach-pendant--web-gripper)
   - [6.2 Option B — `lerobot-record` + Keyboard Teleop](#62-option-b--lerobot-record--keyboard-teleop)
-  - [6.3 Merge & Inspect Datasets](#63-merge--inspect-datasets)
+  - [6.3 Merge, Clean (Compress Idle Frames) & Inspect Datasets](#63-merge-clean-compress-idle-frames--inspect-datasets)
   - [6.4 Replay a Recorded Episode](#64-replay-a-recorded-episode)
 - [7. SmolVLA Training](#7-smolvla-training)
   - [7.1 CUDA Training (`smoke` & `full`)](#71-cuda-training-smoke--full)
@@ -47,7 +47,8 @@ ROS 2 Foxy (Docker), HansRobot TCP control, Gazebo simulation, and LeRobot / Smo
 - [9. Configuration Reference (`.env` & Ports)](#9-configuration-reference-env--ports)
 - [10. Running Tests & Development](#10-running-tests--development)
 - [11. Troubleshooting](#11-troubleshooting)
-- [12. Additional Docs & Legacy Reference](#12-additional-docs--legacy-reference)
+- [12. Future Plan / Roadmap](#12-future-plan--roadmap)
+- [13. Additional Docs & Legacy Reference](#13-additional-docs--legacy-reference)
 
 ---
 
@@ -484,9 +485,12 @@ PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 lerobot-record \
   --display_data=true
 ```
 
-### 6.3 Merge & Inspect Datasets
+### 6.3 Merge, Clean (Compress Idle Frames) & Inspect Datasets
 
-LeRobot local training reads a single dataset root. Merge multiple same-task recording sessions under `data/web-recordings/*` into one dataset without modifying originals:
+Follow this 3-step data preparation pipeline before training:
+
+#### Step 1 — Merge multiple recording sessions
+LeRobot local training reads a single dataset root. Merge same-task sessions under `data/web-recordings/*` without modifying originals:
 
 ```sh
 PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
@@ -497,13 +501,33 @@ PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
 
 *(Pass explicit source folder paths as positional arguments if you only want to merge a subset; `--output-root` must be a fresh directory.)*
 
+#### Step 2 — Clean & compress idle frames (recommended before training)
+Teach-pendant demonstrations often include long start/end pauses and mid-episode pauses while switching axes or clicking the gripper slider. If ~50% of frames are static, SmolVLA learns an `action ≈ observation.state` shortcut and stalls in place.
+
+`scripts/clean_elfin5_dataset.py` creates a clean dataset (never modifying the merged source) by dropping aborted short episodes (`< 150` raw frames), trimming leading/trailing stillness, compressing mid-episode dead pauses (`< 0.05°` joint move and `< 1 mm` gripper change) down to `1` frame, and re-pairing `action` with the next kept frame:
+
+```sh
+# Preview before/after idle stats without writing files
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python scripts/clean_elfin5_dataset.py --dry-run
+
+# Write cleaned dataset to data/elfin5-yellow-cleaned
+PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
+  python scripts/clean_elfin5_dataset.py \
+  --input-root "$PWD/data/elfin5-yellow-merged" \
+  --input-repo-id local/elfin5-yellow-merged \
+  --output-root "$PWD/data/elfin5-yellow-cleaned" \
+  --output-repo-id local/elfin5-yellow-cleaned
+```
+
+#### Step 3 — Inspect & validate the finalized dataset
 Validate FPS, feature shapes/order, video readability, and statistics before training:
 
 ```sh
 PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
   python scripts/inspect_elfin5_dataset.py \
-  "$PWD/data/elfin5-yellow-merged" \
-  --repo-id local/elfin5-yellow-merged
+  "$PWD/data/elfin5-yellow-cleaned" \
+  --repo-id local/elfin5-yellow-cleaned
 ```
 
 ### 6.4 Replay a Recorded Episode
@@ -525,13 +549,13 @@ PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
 
 ## 7. SmolVLA Training
 
-Training is wrapped by [scripts/train_smolvla.sh](scripts/train_smolvla.sh), which validates the dataset first, maps `observation.images.top` → `camera1` and `observation.images.wrist` → `camera2`, auto-selects batch size & gradient accumulation from free GPU VRAM, and writes checkpoints under `outputs/train/smolvla_elfin5/<JOB_NAME>/checkpoints/<step>/pretrained_model`.
+Training is wrapped by [scripts/train_smolvla.sh](scripts/train_smolvla.sh), which validates the dataset first, maps `observation.images.top` → `camera1` and `observation.images.wrist` → `camera2`, enables image augmentation (`IMAGE_TRANSFORMS=true` by default), auto-selects batch size & gradient accumulation from free GPU VRAM, and writes checkpoints under `outputs/train/smolvla_elfin5/<JOB_NAME>/checkpoints/<step>/pretrained_model`.
 
-Set your target dataset (defaults automatically to `data/elfin5-yellow-merged` if present):
+Set your target dataset (auto-selects `data/elfin5-yellow-cleaned` if present, otherwise `data/elfin5-yellow-merged`):
 
 ```sh
-export DATASET_ROOT="$PWD/data/elfin5-yellow-merged"
-export DATASET_REPO_ID="local/elfin5-yellow-merged"
+export DATASET_ROOT="$PWD/data/elfin5-yellow-cleaned"
+export DATASET_REPO_ID="local/elfin5-yellow-cleaned"
 ```
 
 ### 7.1 CUDA Training (`smoke` & `full`)
@@ -546,7 +570,7 @@ JOB_NAME="full_$(date +%Y%m%d_%H%M%S)" \
   PYTHONPATH="$PWD" scripts/train_smolvla.sh full
 ```
 
-Optional overrides: `TRAIN_STEPS`, `BATCH_SIZE`, `GRAD_ACCUM_STEPS`, `DEVICE`, `TRAIN_DTYPE`, `USE_AMP`, `NUM_WORKERS`, `PRETRAINED_PATH`, `OUTPUT_DIR`.
+Optional overrides: `TRAIN_STEPS`, `BATCH_SIZE`, `GRAD_ACCUM_STEPS`, `DEVICE`, `TRAIN_DTYPE`, `USE_AMP`, `IMAGE_TRANSFORMS`, `NUM_WORKERS`, `PRETRAINED_PATH`, `OUTPUT_DIR`.
 
 ### 7.2 Apple Silicon (`MPS`) Training
 
@@ -624,7 +648,7 @@ PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
    ```
    Reconnect in the browser, load the checkpoint, verify **VLA playback speed** and **Joint step limit** (start conservatively at `50%`), check both safety confirmation boxes, and click **Enable VLA live**.
 
-   - Prefetched chunks are aligned to the observation tick and elapsed time; stale past actions are skipped automatically (`actions_skipped` / `chunks_expired` shown in UI).
+   - Prefetched chunks default to **30 actions** (2.0 s horizon at 15 Hz, matching the 2.0 s freshness limit) and are aligned to the observation tick and elapsed time; stale past actions are skipped automatically (`actions_skipped` / `chunks_expired` shown in UI).
    - Gripper targets are rate-limited (`5 mm` deadband / `0.5 s` minimum interval).
    - Stop the policy (`SOFTWARE STOP` / `Space`) before changing playback/joint speed settings or switching back to manual control.
 
@@ -692,7 +716,22 @@ docker compose up -d --force-recreate
 
 ---
 
-## 12. Additional Docs & Legacy Reference
+## 12. Future Plan / Roadmap
+
+Optional enhancements planned for later iterations:
+
+1. **Inference Action Smoothing / Temporal Ensembling (Optional)**:
+   - Add an optional EMA / low-pass filter or exponential temporal ensembling across overlapping SmolVLA chunks in `elfin5_vla_bridge/web_test/vla_policy.py` to dampen ±1–2° single-tick flow-matching jitter before `PushServoJ`.
+2. **Faster, Continuous Teleoperation Hardware**:
+   - Replace slow single-axis teach-pendant jogging with a SpaceMouse, gamepad, or leader-arm teleoperator to collect smoother, pause-free demonstrations at 15 Hz.
+3. **Closed-Loop Sim-to-Real & Physics Grasping in Gazebo**:
+   - Upgrade the kinematic visual gripper in `elfin5_vla_attachments.xacro` with contact-physics grasping and randomized object poses in `elfin5_vla.world` for automated closed-loop benchmark scoring.
+4. **Vision-Sensitivity / State-Dropout Regularization**:
+   - Evaluate adding mild proprioceptive state noise or unfreezing selected VLM projection layers if models over-rely on `observation.state` over camera images.
+
+---
+
+## 13. Additional Docs & Legacy Reference
 
 - **Complete VLA Bridge Playbook**: [docs/vla_bridge_playbook.md](docs/vla_bridge_playbook.md)
 - **Gazebo VLA Simulation Guide**: [docs/gazebo_vla_sim.md](docs/gazebo_vla_sim.md)

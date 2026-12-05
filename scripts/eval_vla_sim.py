@@ -405,7 +405,7 @@ def main() -> int:
     parser.add_argument("--episode", type=int, default=0)
     parser.add_argument("--max-frames", type=int, default=150)
     parser.add_argument("--device", default="auto", choices=("auto", "cuda", "mps", "cpu"))
-    parser.add_argument("--chunk-actions", type=int, default=16)
+    parser.add_argument("--chunk-actions", type=int, default=30)
     parser.add_argument("--refill-actions", type=int, default=6)
     parser.add_argument("--policy-speed", type=float, default=1.0)
     parser.add_argument("--joint-speed", type=float, default=1.0)
