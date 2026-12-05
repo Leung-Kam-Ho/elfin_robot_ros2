@@ -13,6 +13,7 @@
       --bone: #f2f0e9;
       --muted: #a8a69e;
       --line: #45443f;
+      --line-soft: #2e2d29;
       --acid: #e6ff55;
       --alert: #ff563e;
       --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
@@ -22,265 +23,683 @@
     }
     * { box-sizing: border-box; }
     body {
-      max-width: 1680px;
+      max-width: 1760px;
       min-height: 100vh;
       margin: 0 auto;
-      padding: clamp(16px, 3vw, 42px);
+      padding: 0 clamp(12px, 2vw, 28px) 28px;
       background-color: var(--ink);
       background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.92' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.16'/%3E%3C/svg%3E");
       background-size: 180px 180px;
     }
     h1, h2, h3, p, figure { margin-top: 0; }
     h1, h2, h3, button { text-transform: uppercase; }
+    h2 { font-size: .86rem; letter-spacing: .06em; margin: 0; font-family: var(--mono); }
+    code { color: var(--bone); font-family: var(--mono); }
+    .eyebrow, .micro, .camera-status, .record-kicker, .status-label {
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: .64rem;
+      letter-spacing: .12em;
+      line-height: 1.4;
+      text-transform: uppercase;
+    }
+
+    /* Sticky industrial command header */
+    .command-deck {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      margin: 0 calc(-1 * clamp(12px, 2vw, 28px)) 14px;
+      padding: 12px clamp(12px, 2vw, 28px) 10px;
+      background: rgba(18, 18, 18, .96);
+      backdrop-filter: blur(6px);
+      border-bottom: 1px solid var(--line);
+    }
+    .mast-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--line-soft);
+    }
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
     h1 {
       position: relative;
       isolation: isolate;
-      margin: 8px 0 0;
-      font-size: clamp(2.4rem, 7vw, 6.5rem);
-      line-height: .88;
-      letter-spacing: -.075em;
+      margin: 0;
+      font-size: clamp(1.35rem, 2.3vw, 2rem);
+      line-height: .95;
+      letter-spacing: -.05em;
       font-weight: 950;
-      font-stretch: expanded;
     }
     h1::before {
       content: "ELFIN / OPERATOR";
       position: absolute;
       z-index: -1;
-      top: .1em;
-      left: .025em;
+      top: .08em;
+      left: .03em;
       color: transparent;
       -webkit-text-stroke: 1px #34332e;
-      transform: translate(3px, 3px);
+      transform: translate(2px, 2px);
       white-space: nowrap;
     }
-    h2 { font-size: 1rem; letter-spacing: .04em; margin: 0; }
-    .eyebrow, .micro, .camera-status, .record-kicker, .status-label {
-      color: var(--muted);
-      font-family: var(--mono);
-      font-size: .68rem;
-      letter-spacing: .14em;
-      line-height: 1.5;
-      text-transform: uppercase;
+    .status {
+      display: flex;
+      flex-wrap: wrap;
+      border: 1px solid var(--line);
+      background: var(--panel);
     }
-    .masthead { border-bottom: 1px solid var(--line); padding-bottom: 24px; }
-    .mast-top, .section-head, .camera figcaption, .action-heading, .joint header {
+    .pill {
+      min-height: 30px;
+      display: inline-flex;
+      align-items: center;
+      border-right: 1px solid var(--line);
+      padding: 4px 10px;
+      font: 700 .64rem/1.2 var(--mono);
+      letter-spacing: .07em;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+    .pill:last-child { border-right: 0; }
+    .pill.is-live { color: var(--ink); background: var(--acid); }
+    .pill.is-alert { color: #fff; background: #7a2419; }
+
+    .controls {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-top: 10px;
     }
-    .mast-meta { text-align: right; }
-    .subtle { color: var(--muted); font-size: .93rem; margin: 12px 0 0; }
-    .status { display: flex; flex-wrap: wrap; gap: 0; margin-top: 22px; border: 1px solid var(--line); }
-    .pill { min-height: 38px; display: inline-flex; align-items: center; border-right: 1px solid var(--line); padding: 8px 12px; font: 700 .68rem/1.3 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
-    .pill:last-child { border-right: 0; }
-    .banner { margin: 18px 0 0; border: 1px solid #8a493b; border-left: 5px solid var(--alert); padding: 12px 14px; background: #241815; color: #f4d2c9; font-size: .83rem; line-height: 1.5; }
-    .banner strong { color: var(--alert); font-family: var(--mono); letter-spacing: .08em; text-transform: uppercase; }
-    .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 14px 0; border-bottom: 1px solid var(--line); }
-    button, select, input[type=text] { min-height: 42px; border: 1px solid var(--line); border-radius: 0; background: var(--panel); color: var(--bone); font: 750 .72rem/1.2 var(--mono); letter-spacing: .055em; }
-    button { padding: 0 14px; cursor: pointer; }
+    .toolbar-group {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    button, select, input[type=text], input[type=number] {
+      min-height: 36px;
+      border: 1px solid var(--line);
+      border-radius: 0;
+      background: var(--panel);
+      color: var(--bone);
+      font: 750 .7rem/1.2 var(--mono);
+      letter-spacing: .05em;
+    }
+    button { padding: 0 12px; cursor: pointer; transition: background-color .1s, color .1s, border-color .1s; }
     button:hover:not(:disabled) { color: var(--ink); background: var(--acid); border-color: var(--acid); }
     button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--acid); outline-offset: 2px; }
-    button:disabled { opacity: .38; cursor: not-allowed; }
+    button:disabled { opacity: .36; cursor: not-allowed; }
+    button.primary { color: var(--ink); border-color: var(--acid); background: var(--acid); }
+    button.primary:hover:not(:disabled) { color: var(--bone); background: #30302b; border-color: var(--acid); }
     button.stop { color: var(--bone); border-color: var(--alert); background: #551e17; }
-    button.stop:hover:not(:disabled) { color: white; background: #9c2e20; border-color: var(--alert); }
-    button.reset { background: #282824; }
-    select { padding: 0 30px 0 10px; }
-    .toolbar-group { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-    .toolbar-label, label.confirm { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font: 650 .68rem/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
-    label.confirm { min-height: 42px; padding: 0 10px; border: 1px solid var(--line); color: var(--bone); }
-    input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--acid); }
-    .workbench { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(300px, .82fr); gap: 14px; align-items: start; margin: 16px 0; }
-    .camera-section, .operator-rail, .action-card, .joint, .record-card, .vla-card { border: 1px solid var(--line); background: rgba(24, 24, 24, .96); }
-    .camera-section { min-width: 0; }
-    .section-head { min-height: 48px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
-    .camera-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--line); }
-    .camera { min-width: 0; margin: 0; padding: 10px; background: var(--panel); }
-    .camera figcaption { min-height: 28px; margin-bottom: 8px; }
-    .camera figcaption strong { font: 800 .72rem/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; }
-    .camera-status { max-width: 65%; text-align: right; overflow-wrap: anywhere; font-size: .58rem; letter-spacing: .04em; }
-    .camera img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #090909; border: 1px solid #34342f; }
-    .operator-rail { min-width: 0; }
-    .operator-rail > section + section { border-top: 1px solid var(--line); }
-    .gripper-module { padding: 0 14px 14px; }
-    .gripper-module .section-head { margin: 0 -14px 12px; }
-    .gripper-module .pill { min-height: 0; border: 1px solid var(--line); padding: 6px 8px; font-size: .58rem; }
-    .gripper-module .joint { border: 0; padding: 12px 0 8px; background: transparent; }
-    .gripper-module .joint header { display: block; }
-    .gripper-module .joint-name { display: block; font: 800 .72rem/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
-    .gripper-module #current-6 { display: block; margin-top: 5px; color: var(--muted); font:  .62rem/1.4 var(--mono); }
-    .gripper-module input[type=range] { height: 30px; margin: 15px 0 8px; accent-color: var(--acid); }
-    .gripper-module .reading { display: flex; justify-content: space-between; color: var(--muted); font: .67rem/1.4 var(--mono); text-transform: uppercase; }
-    .gripper-module #target-6 { color: var(--acid); font-weight: 800; }
-    .gripper-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
-    .gripper-actions button { padding: 8px; }
-    .gripper-safety { margin-top: 10px; }
-    .gripper-safety label { width: 100%; }
-    .gripper-hint { margin: 11px 0 0; color: var(--muted); font-size: .76rem; line-height: 1.5; }
-    .record-card { padding: 0 14px 14px; margin: 0; }
-    .vla-card { padding: 0 14px 14px; margin: 0; }
-    .record-card .section-head { margin: 0 -14px 12px; }
-    .vla-card { padding: 0 14px 14px; margin: 0; }
-    .vla-card .section-head { margin: 0 -14px 12px; }
-    .record-card p { margin: 0 0 12px; }
-    .vla-card p { margin: 0 0 12px; }
-    .record-controls, .vla-controls { display: grid; gap: 8px; }
-    .record-controls label, .vla-controls label { display: grid; gap: 6px; color: var(--muted); font: 650 .65rem/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
-    .record-controls input[type=text], .vla-controls input[type=text], .vla-controls input[type=number], .vla-controls select { width: 100%; min-width: 0; padding: 0 10px; font: 500 .77rem/1.3 system-ui, sans-serif; letter-spacing: 0; text-transform: none; }
-    #record-status { min-height: 2.4em; margin-top: 10px; color: var(--acid); font: .63rem/1.5 var(--mono); overflow-wrap: anywhere; }
-    #vla-status { min-height: 2.4em; margin-top: 10px; color: var(--acid); font: .63rem/1.5 var(--mono); overflow-wrap: anywhere; }
-    #vla-action-output { display: block; min-height: 2.4em; margin-top: 8px; color: var(--bone); font: .62rem/1.5 var(--mono); overflow-wrap: anywhere; }
-    .record-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .record-buttons #record-start { grid-column: 1 / -1; color: var(--ink); border-color: var(--acid); background: var(--acid); }
-    .record-buttons #record-start:hover:not(:disabled) { color: var(--bone); background: #30302b; }
-    .record-buttons #record-stop { grid-column: 1 / -1; }
-    .action-card { padding: 14px; margin: 14px 0; }
-    .action-heading { align-items: flex-start; margin-bottom: 12px; }
-    .action-heading strong { font-size: .78rem; letter-spacing: .04em; }
-    .action-heading span { color: var(--muted); font: .63rem/1.5 var(--mono); text-align: right; }
-    .action-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 1px; margin-bottom: 12px; border: 1px solid var(--line); background: var(--line); }
-    .action-value { min-width: 0; padding: 9px; background: var(--ink); }
-    .action-value span { display: block; color: var(--muted); font: .62rem/1.5 var(--mono); }
-    .action-value strong { font: 700 .85rem/1.5 var(--mono); }
-    #action-vector { display: block; overflow-wrap: anywhere; color: var(--acid); font: .7rem/1.5 var(--mono); }
-    #sliders { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); }
-    .joint { min-width: 0; padding: 12px; border: 0; }
-    .joint header { align-items: flex-start; font: 700 .68rem/1.4 var(--mono); text-transform: uppercase; }
-    .joint header > span:last-child { color: var(--muted); text-align: right; }
-    input[type=range] { width: 100%; margin: 12px 0 4px; accent-color: var(--acid); }
-    .reading { color: var(--muted); font: .65rem/1.5 var(--mono); display: flex; justify-content: space-between; text-transform: uppercase; }
-    #message { min-height: 1.5em; margin: 8px 0; color: var(--acid); font: .72rem/1.5 var(--mono); }
-    #message:empty { min-height: 0; }
-    .fineprint { font-size: .76rem; color: var(--muted); line-height: 1.55; }
-    .page-foot { display: flex; justify-content: space-between; gap: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
-    .page-foot .fineprint { max-width: 1100px; margin: 0; }
-    code { color: var(--bone); font-family: var(--mono); }
-    @media (max-width: 900px) {
-      .workbench { grid-template-columns: minmax(0, 1fr); }
-      .operator-rail { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-      .operator-rail > section + section { border-top: 0; border-left: 1px solid var(--line); }
+    button.stop:hover:not(:disabled) { color: #fff; background: #9c2e20; border-color: var(--alert); }
+    button.reset { background: #262622; }
+    select { padding: 0 24px 0 9px; }
+
+    .toolbar-label, label.confirm {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--muted);
+      font: 650 .64rem/1.3 var(--mono);
+      letter-spacing: .07em;
+      text-transform: uppercase;
     }
-    @media (max-width: 620px) {
-      body { padding: 14px; }
-      .mast-top { align-items: flex-start; }
-      .mast-meta { max-width: 120px; }
+    label.confirm {
+      min-height: 36px;
+      padding: 0 10px;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      color: var(--bone);
+      cursor: pointer;
+    }
+    label.confirm:has(input:checked) {
+      border-color: var(--acid);
+      background: #232615;
+    }
+    input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--acid); cursor: pointer; }
+
+    .deck-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px solid var(--line-soft);
+    }
+    #message {
+      flex: 1 1 360px;
+      min-height: 1.3em;
+      margin: 0;
+      color: var(--acid);
+      font: 650 .7rem/1.4 var(--mono);
+    }
+    .safety-inline {
+      color: #e6b3a7;
+      font: 500 .66rem/1.35 var(--mono);
+      letter-spacing: .03em;
+    }
+    .safety-inline strong { color: var(--alert); text-transform: uppercase; letter-spacing: .08em; }
+
+    /* Main 2-column balanced workspace */
+    .workbench {
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(370px, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+    .stage-column, .console-column {
+      display: grid;
+      gap: 14px;
+      min-width: 0;
+    }
+    .panel-card {
+      border: 1px solid var(--line);
+      background: rgba(24, 24, 24, .96);
+      min-width: 0;
+    }
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      min-height: 42px;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--line);
+      background: var(--panel-raised);
+    }
+    .section-body { padding: 12px; }
+
+    /* 01 / Live cameras */
+    .camera-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1px;
+      background: var(--line);
+    }
+    .camera { min-width: 0; margin: 0; padding: 8px; background: var(--panel); }
+    .camera figcaption {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 22px;
+      margin-bottom: 6px;
+    }
+    .camera figcaption strong { font: 800 .68rem/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+    .camera-status { max-width: 68%; text-align: right; overflow-wrap: anywhere; font-size: .58rem; letter-spacing: .04em; }
+    .camera img {
+      display: block;
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      object-fit: contain;
+      background: #090909;
+      border: 1px solid #34342f;
+    }
+
+    /* 02 / Live Telemetry & VLA Diff Inspector */
+    .action-values {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 1px;
+      border: 1px solid var(--line);
+      background: var(--line);
+    }
+    .action-value {
+      min-width: 0;
+      padding: 8px 8px 7px;
+      background: var(--ink);
+    }
+    .action-value .av-label {
+      display: block;
+      color: var(--muted);
+      font: 700 .58rem/1.3 var(--mono);
+      letter-spacing: .07em;
+      text-transform: uppercase;
+    }
+    .action-value .av-target {
+      display: block;
+      margin-top: 2px;
+      font: 800 .86rem/1.25 var(--mono);
+      color: var(--bone);
+    }
+    .action-value .av-sub {
+      display: block;
+      margin-top: 2px;
+      color: var(--muted);
+      font: 500 .58rem/1.3 var(--mono);
+    }
+    .debug-readouts {
+      display: grid;
+      gap: 6px;
+      margin-top: 10px;
+      padding: 8px 10px;
+      border: 1px solid var(--line-soft);
+      background: #101010;
+    }
+    .debug-line {
+      display: grid;
+      grid-template-columns: 88px minmax(0, 1fr);
+      gap: 8px;
+      align-items: baseline;
+      font: 600 .64rem/1.45 var(--mono);
+    }
+    .debug-line .dl-key { color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+    #action-vector { color: var(--acid); overflow-wrap: anywhere; }
+    #vla-action-output { color: var(--bone); overflow-wrap: anywhere; }
+
+    /* 03 / Manual Arm Sliders */
+    #sliders {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1px;
+      background: var(--line);
+    }
+    .joint { min-width: 0; padding: 10px 12px; background: var(--panel); }
+    .joint header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      font: 700 .66rem/1.3 var(--mono);
+      text-transform: uppercase;
+    }
+    .joint header > span:last-child { color: var(--muted); text-align: right; }
+    input[type=range] { width: 100%; margin: 8px 0 2px; accent-color: var(--acid); }
+    .reading {
+      color: var(--muted);
+      font: .62rem/1.4 var(--mono);
+      display: flex;
+      justify-content: space-between;
+      text-transform: uppercase;
+    }
+    .arm-header-controls {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    /* Right Console: Workflow Tabs + Always-Visible Gripper Dock */
+    .tab-bar {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1px;
+      background: var(--line);
+      border-bottom: 1px solid var(--line);
+    }
+    .tab-btn {
+      min-height: 42px;
+      border: 0;
+      background: var(--panel);
+      color: var(--muted);
+      font: 800 .7rem/1.2 var(--mono);
+      letter-spacing: .08em;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    .tab-btn:hover:not(:disabled) { color: var(--bone); background: var(--panel-raised); }
+    .tab-btn.is-active {
+      color: var(--ink);
+      background: var(--acid);
+    }
+    .tab-dot {
+      width: 7px;
+      height: 7px;
+      background: currentColor;
+      opacity: .25;
+      display: inline-block;
+    }
+    .tab-dot.is-running {
+      background: var(--alert);
+      opacity: 1;
+    }
+    .tab-panel[hidden] { display: none; }
+
+    /* VLA & Recording Forms */
+    .form-grid { display: grid; gap: 9px; }
+    .form-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .inline-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: end; }
+    .form-grid label {
+      display: grid;
+      gap: 4px;
+      color: var(--muted);
+      font: 650 .62rem/1.3 var(--mono);
+      letter-spacing: .08em;
+      text-transform: uppercase;
+      min-width: 0;
+    }
+    .form-grid input[type=text], .form-grid input[type=number], .form-grid select {
+      width: 100%;
+      min-width: 0;
+      padding: 0 9px;
+      font: 500 .74rem/1.3 system-ui, sans-serif;
+      letter-spacing: 0;
+      text-transform: none;
+    }
+    details.advanced-box {
+      border: 1px solid var(--line-soft);
+      background: #141414;
+      padding: 8px 10px;
+    }
+    details.advanced-box summary {
+      cursor: pointer;
+      color: var(--muted);
+      font: 700 .63rem/1.4 var(--mono);
+      letter-spacing: .09em;
+      text-transform: uppercase;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    details.advanced-box summary::after { content: "+"; font-size: .85rem; color: var(--acid); }
+    details.advanced-box[open] summary::after { content: "−"; }
+    details.advanced-box .adv-inner {
+      display: grid;
+      gap: 8px;
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--line-soft);
+    }
+
+    .vla-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+      margin-top: 2px;
+    }
+    .vla-actions .span-2 { grid-column: 1 / -1; }
+    .record-buttons {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+    }
+    .record-buttons #record-start { grid-column: 1 / -1; }
+    .status-box {
+      margin-top: 10px;
+      padding: 8px 10px;
+      border: 1px solid var(--line-soft);
+      background: #111111;
+      color: var(--acid);
+      font: 600 .64rem/1.5 var(--mono);
+      overflow-wrap: anywhere;
+      min-height: 2.6em;
+    }
+
+    /* Always-visible Gripper Dock */
+    .gripper-dock .section-head { padding: 7px 12px; }
+    .gripper-head-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .gripper-dock .pill {
+      min-height: 28px;
+      border: 1px solid var(--line);
+      padding: 3px 8px;
+      font-size: .58rem;
+    }
+    .gripper-dock .gripper-actions {
+      display: inline-flex;
+      gap: 6px;
+    }
+    .gripper-dock .gripper-actions button {
+      min-height: 28px;
+      padding: 0 9px;
+      font-size: .62rem;
+    }
+    .gripper-dock .joint {
+      border: 0;
+      padding: 10px 12px 8px;
+      background: transparent;
+    }
+    .gripper-dock #target-6 { color: var(--acid); font-weight: 800; }
+    .gripper-dock .fineprint {
+      margin: 0;
+      padding: 0 12px 10px;
+      font-size: .7rem;
+      color: var(--muted);
+    }
+
+    .fineprint { font-size: .72rem; color: var(--muted); line-height: 1.45; margin: 0; }
+    .page-foot {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 16px;
+      border-top: 1px solid var(--line);
+      padding-top: 10px;
+    }
+
+    @media (max-width: 1120px) {
+      .workbench { grid-template-columns: minmax(0, 1fr); }
+      .action-values { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
+    @media (max-width: 680px) {
       .camera-grid { grid-template-columns: minmax(0, 1fr); }
-      .operator-rail { display: block; }
-      .operator-rail > section + section { border-top: 1px solid var(--line); border-left: 0; }
       #sliders { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .status .pill { flex: 1 1 46%; border-bottom: 1px solid var(--line); }
-      .status .pill:nth-child(2n) { border-right: 0; }
-      .status .pill:last-child { border-bottom: 0; }
-      .page-foot { display: block; }
+      .action-values { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .form-row-2 { grid-template-columns: 1fr; }
+      .debug-line { grid-template-columns: 1fr; gap: 2px; }
     }
   </style>
 </head>
 <body>
-  <header class="masthead">
-    <div class="mast-top">
-      <div><div class="eyebrow">ELFIN ROBOTICS / FIELD INTERFACE 01</div><h1>ELFIN / OPERATOR</h1><p class="subtle">Local teleoperation console · 15 Hz · gripper-first workbench</p></div>
-      <div class="mast-meta eyebrow">LOCAL LINK<br>CONTROL / RECORD</div>
-    </div>
-  <div class="status">
-    <span class="pill" id="connection">Disconnected</span>
-    <span class="pill" id="motion">Motion disabled</span>
-    <span class="pill" id="gripper-mode">Gripper: fake only</span>
-    <span class="pill">Rate&nbsp; <span id="rate">15</span>&nbsp; Hz</span>
-    <span class="pill">Gripper&nbsp; 0 closed / 140 open mm</span>
-  </div>
-  </header>
-  <div class="banner"><strong>Safety /</strong> Confirm the workcell is clear and keep the pendant / physical E-stop immediately reachable. Software stop is not a certified emergency stop. TCP/Python is not hard real-time. Never test unattended.</div>
-  <div class="controls">
-    <div class="toolbar-group"><button id="connect">01 / Connect · read only</button></div>
-    <div class="toolbar-group"><label class="toolbar-label">Arm space
-      <select id="control-mode" disabled>
-        <option value="joint">Joint space · ServoJ</option>
-        <option value="cartesian">Cartesian · ServoP</option>
-      </select>
-    </label><label class="confirm"><input id="confirm" type="checkbox"> Workcell + E-stop checked</label><button id="enable" disabled>Enable arm stream</button></div>
-    <div class="toolbar-group"><button id="stop" class="stop">STOP / LATCH</button><button id="reset" class="reset">Reset stop</button></div>
-  </div>
-  <div id="message" role="status" aria-live="polite"></div>
-  <main class="workbench">
-    <section class="camera-section" aria-labelledby="camera-heading">
-      <div class="section-head"><h2 id="camera-heading">01 / Live camera feed</h2><span class="micro">RGB · 640 × 480 · 15 FPS target</span></div>
-      <div class="camera-grid">
-        <figure class="camera">
-          <figcaption><strong>Wrist / RGB</strong><span id="status-wrist" class="camera-status">Waiting for connection</span></figcaption>
-          <img src="/camera/wrist.mjpeg" alt="Wrist camera preview">
-        </figure>
-        <figure class="camera">
-          <figcaption><strong>Top / Scene RGB</strong><span id="status-top" class="camera-status">Waiting for connection</span></figcaption>
-          <img src="/camera/top.mjpeg" alt="Top scene camera preview">
-        </figure>
+  <header class="command-deck">
+    <div class="mast-row">
+      <div class="brand">
+        <h1>ELFIN / OPERATOR</h1>
+        <span class="eyebrow">15 HZ · VLA / TELEOP / RECORD</span>
       </div>
-    </section>
-    <aside class="operator-rail" aria-label="Gripper, VLA and recording controls">
-      <section class="gripper-module" aria-labelledby="gripper-heading">
-        <div class="section-head"><h2 id="gripper-heading">02 / Gripper</h2><span class="micro">Arm stream off</span></div>
-        <div class="pill" id="gripper-rail-status">CONTROL LOCKED</div>
-        <div id="gripper-control-slot"></div>
-        <div class="gripper-safety"><label class="confirm"><input id="confirm-gripper" type="checkbox"> Gripper area clear</label></div>
-        <div class="gripper-actions"><button id="enable-gripper" disabled>Enable gripper</button><button id="disable-gripper" class="reset" disabled>Disable</button></div>
-        <p class="gripper-hint">Slide to set a position: <strong>0 mm = closed</strong> · <strong>140 mm = open</strong>. Web target commands do not stream arm joints.</p>
-      </section>
-      <section class="record-card" aria-labelledby="record-heading">
-        <div class="section-head"><h2 id="record-heading">03 / Episode recorder</h2><span class="record-kicker">Passive · no ServoJ</span></div>
-        <p class="fineprint">Pendant joint motion is sampled. Gripper targets are logged; the displayed feedback is command echo, not a sensor reading.</p>
-        <div class="record-controls">
-          <label>Task / episode label<input id="record-task" type="text" maxlength="500" value="Move the yellow object from the mat to the paper"></label>
-          <div class="record-buttons"><button id="record-start" disabled>Start episode</button><button id="record-stop" class="stop" disabled>Stop + save</button><button id="record-finish" class="reset" disabled>Finish dataset</button></div>
+      <div class="status">
+        <span class="pill" id="connection">Disconnected</span>
+        <span class="pill" id="motion">Motion disabled</span>
+        <span class="pill" id="gripper-mode">Gripper: fake only</span>
+        <span class="pill">Rate&nbsp;<span id="rate">15</span>&nbsp;Hz</span>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div class="toolbar-group">
+        <button id="connect" class="primary">01 / Connect · read only</button>
+        <label class="confirm"><input id="confirm" type="checkbox"> Workcell + E-stop checked</label>
+        <label class="confirm"><input id="confirm-gripper" type="checkbox"> Gripper area clear</label>
+      </div>
+      <div class="toolbar-group">
+        <button id="stop" class="stop">STOP / LATCH [SPACE]</button>
+        <button id="reset" class="reset">Reset stop</button>
+      </div>
+    </div>
+
+    <div class="deck-foot">
+      <div id="message" role="status" aria-live="polite"></div>
+      <span class="safety-inline"><strong>Safety /</strong> Software stop is not a certified E-stop · keep physical E-stop within reach</span>
+    </div>
+  </header>
+
+  <main class="workbench">
+    <!-- LEFT MAIN STAGE: Cameras + Live Debug Inspector + Arm Sliders -->
+    <div class="stage-column">
+      <section class="panel-card" aria-labelledby="camera-heading">
+        <div class="section-head">
+          <h2 id="camera-heading">01 / Live Camera Feed</h2>
+          <span class="micro">RGB · 640 × 480 · 15 FPS target</span>
         </div>
-        <div id="record-status">Connect, enable gripper-only control, and start with the LeRobot environment to record.</div>
+        <div class="camera-grid">
+          <figure class="camera">
+            <figcaption><strong>Wrist / RGB</strong><span id="status-wrist" class="camera-status">Waiting for connection</span></figcaption>
+            <img src="/camera/wrist.mjpeg" alt="Wrist camera preview">
+          </figure>
+          <figure class="camera">
+            <figcaption><strong>Top / Scene RGB</strong><span id="status-top" class="camera-status">Waiting for connection</span></figcaption>
+            <img src="/camera/top.mjpeg" alt="Top scene camera preview">
+          </figure>
+        </div>
       </section>
-      <section class="vla-card" aria-labelledby="vla-heading">
-        <div class="section-head"><h2 id="vla-heading">04 / SmolVLA rollout</h2><span class="record-kicker">Web camera + robot link</span></div>
-        <p class="fineprint">Select a trained job. Dry-run is read-only. Live mode uses the existing 15 Hz ServoJ safety path and requires the workcell/E-stop confirmation and server motion gates.</p>
-        <div class="vla-controls">
-          <label>Checkpoint / job
-            <select id="vla-checkpoint"><option value="">Loading checkpoints…</option></select>
-          </label>
-          <button id="vla-refresh-jobs" class="reset">Refresh jobs</button>
-          <label>Dataset root <input id="vla-dataset-root" type="text" autocomplete="off"></label>
-          <label>Dataset repo ID <input id="vla-dataset-repo-id" type="text" autocomplete="off"></label>
-          <label>Task instruction <input id="vla-task" type="text" maxlength="500" value="Move the yellow object from the mat to the paper"></label>
-          <label>Inference device
-            <select id="vla-device"><option value="cuda">CUDA</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option><option value="auto">Auto</option></select>
-          </label>
-          <label>Actions per chunk <input id="vla-chunk-actions" type="number" min="1" max="50" value="16"></label>
-          <label>VLA playback speed
-            <select id="vla-policy-speed"><option value="0.25">25%</option><option value="0.5" selected>50%</option><option value="0.75">75%</option><option value="1">100%</option></select>
-          </label>
-          <label>Joint step limit
-            <select id="vla-joint-speed"><option value="0.25">25%</option><option value="0.5" selected>50%</option><option value="0.75">75%</option><option value="1">100%</option></select>
-          </label>
-          <p class="fineprint">The servo and camera remain at 15 Hz. Speed settings apply when the policy starts; stop it to change them. The joint limit does not slow the gripper.</p>
-          <div class="record-buttons">
-            <button id="vla-load">Load selected checkpoint</button>
-            <button id="vla-dry-run" class="reset" disabled>Start dry-run</button>
-            <button id="vla-live" class="stop" disabled>Enable VLA live</button>
-            <button id="vla-stop" class="reset" disabled>Stop VLA</button>
-            <button id="vla-unload" class="reset" disabled>Unload policy</button>
+
+      <section class="panel-card" aria-live="polite" aria-labelledby="action-heading-title">
+        <div class="section-head">
+          <h2 id="action-heading-title">02 / Live State &amp; Action Inspector</h2>
+          <span id="action-heading-units" class="micro">Absolute target · joints ° · gripper mm</span>
+        </div>
+        <div class="section-body">
+          <div class="action-values" id="action-values"></div>
+          <div class="debug-readouts">
+            <div class="debug-line">
+              <span class="dl-key">VLA Output</span>
+              <code id="vla-action-output">No policy action yet.</code>
+            </div>
+            <div class="debug-line">
+              <span class="dl-key">Cmd Vector</span>
+              <code id="action-vector">[0, 0, 0, 0, 0, 0, 0]</code>
+            </div>
           </div>
         </div>
-        <div id="vla-status">Start the web app with the LeRobot environment to load SmolVLA jobs.</div>
-        <code id="vla-action-output">No policy action yet.</code>
+      </section>
+
+      <section class="panel-card" aria-labelledby="arm-sliders-heading">
+        <div class="section-head">
+          <h2 id="arm-sliders-heading">03 / Manual Arm Controls</h2>
+          <div class="arm-header-controls">
+            <label class="toolbar-label">Space
+              <select id="control-mode" disabled>
+                <option value="joint">Joint · ServoJ</option>
+                <option value="cartesian">Cartesian · ServoP</option>
+              </select>
+            </label>
+            <button id="enable" disabled>Enable ServoJ hold/stream</button>
+          </div>
+        </div>
+        <div class="grid" id="sliders"></div>
+      </section>
+    </div>
+
+    <!-- RIGHT OPERATOR CONSOLE: Workflow Tabs (VLA / Recorder) + Always-Visible Gripper Dock -->
+    <aside class="console-column" aria-label="VLA, recording and gripper controls">
+      <section class="panel-card">
+        <div class="tab-bar" role="tablist">
+          <button type="button" class="tab-btn is-active" id="tab-vla" role="tab" aria-selected="true" aria-controls="panel-vla">
+            <span class="tab-dot" id="dot-vla"></span>04 / SmolVLA Rollout
+          </button>
+          <button type="button" class="tab-btn" id="tab-record" role="tab" aria-selected="false" aria-controls="panel-record">
+            <span class="tab-dot" id="dot-record"></span>05 / Episode Recorder
+          </button>
+        </div>
+
+        <!-- TAB 1: SmolVLA Rollout (default active) -->
+        <div id="panel-vla" class="tab-panel section-body" role="tabpanel" aria-labelledby="tab-vla">
+          <div class="form-grid">
+            <div class="inline-field">
+              <label>Checkpoint / job
+                <select id="vla-checkpoint"><option value="">Loading checkpoints…</option></select>
+              </label>
+              <button id="vla-refresh-jobs" class="reset" title="Refresh local checkpoints">Refresh</button>
+            </div>
+
+            <label>Task instruction
+              <input id="vla-task" type="text" maxlength="500" value="Move the yellow object from the mat to the paper">
+            </label>
+
+            <div class="form-row-2">
+              <label>VLA playback speed
+                <select id="vla-policy-speed"><option value="0.25">25%</option><option value="0.5" selected>50%</option><option value="0.75">75%</option><option value="1">100%</option></select>
+              </label>
+              <label>Joint step limit
+                <select id="vla-joint-speed"><option value="0.25">25%</option><option value="0.5" selected>50%</option><option value="0.75">75%</option><option value="1">100%</option></select>
+              </label>
+            </div>
+
+            <details class="advanced-box">
+              <summary id="vla-adv-summary">Dataset, device &amp; chunk settings</summary>
+              <div class="adv-inner">
+                <div class="form-row-2">
+                  <label>Inference device
+                    <select id="vla-device"><option value="cuda">CUDA</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option><option value="auto">Auto</option></select>
+                  </label>
+                  <label>Actions per chunk
+                    <input id="vla-chunk-actions" type="number" min="1" max="50" value="16">
+                  </label>
+                </div>
+                <label>Dataset root
+                  <input id="vla-dataset-root" type="text" autocomplete="off">
+                </label>
+                <label>Dataset repo ID
+                  <input id="vla-dataset-repo-id" type="text" autocomplete="off">
+                </label>
+              </div>
+            </details>
+
+            <div class="vla-actions">
+              <button id="vla-load" class="primary">Load checkpoint</button>
+              <button id="vla-unload" class="reset" disabled>Unload policy</button>
+              <button id="vla-dry-run" class="reset" disabled>Start dry-run</button>
+              <button id="vla-live" class="stop" disabled>Enable VLA live</button>
+              <button id="vla-stop" class="reset span-2" disabled>Stop VLA</button>
+            </div>
+
+            <p class="fineprint">Dry-run is read-only. Live mode requires both top-bar safety checkboxes and streams at 15 Hz. Stop VLA to change speed limits.</p>
+          </div>
+          <div id="vla-status" class="status-box">Start the web app with the LeRobot environment to load SmolVLA jobs.</div>
+        </div>
+
+        <!-- TAB 2: Passive Episode Recorder -->
+        <div id="panel-record" class="tab-panel section-body" role="tabpanel" aria-labelledby="tab-record" hidden>
+          <div class="form-grid">
+            <p class="fineprint">Passive mode (no ServoJ): move the arm with the teach pendant while operating the gripper below. Gripper values are command echoes, not sensor feedback.</p>
+            <label>Task / episode label
+              <input id="record-task" type="text" maxlength="500" value="Move the yellow object from the mat to the paper">
+            </label>
+            <div class="record-buttons">
+              <button id="record-start" class="primary" disabled>Start episode</button>
+              <button id="record-stop" class="stop" disabled>Stop + save</button>
+              <button id="record-finish" class="reset" disabled>Finish dataset</button>
+            </div>
+          </div>
+          <div id="record-status" class="status-box">Connect, enable gripper-only control, and start with the LeRobot environment to record.</div>
+        </div>
+      </section>
+
+      <!-- ALWAYS-VISIBLE GRIPPER DOCK -->
+      <section class="panel-card gripper-dock" aria-labelledby="gripper-heading">
+        <div class="section-head">
+          <h2 id="gripper-heading">06 / Gripper · 0–140 mm</h2>
+          <div class="gripper-head-right">
+            <span class="pill" id="gripper-rail-status">LOCKED</span>
+            <div class="gripper-actions">
+              <button id="enable-gripper" disabled>Enable</button>
+              <button id="disable-gripper" class="reset" disabled>Disable</button>
+            </div>
+          </div>
+        </div>
+        <div id="gripper-control-slot"></div>
+        <p class="fineprint"><strong>0 mm = closed</strong> · <strong>140 mm = open</strong>. Gripper-only mode does not stream arm joints (disable it before starting VLA or ServoJ).</p>
       </section>
     </aside>
   </main>
-  <section class="action-card" aria-live="polite">
-    <div class="action-heading"><strong id="action-heading-title">VLA action input · slider stand-in</strong><span id="action-heading-units">Absolute target · joints ° · gripper mm</span></div>
-    <div class="action-values" id="action-values"></div>
-    <code id="action-vector">[0, 0, 0, 0, 0, 0, 0]</code>
-  </section>
-  <section aria-labelledby="arm-sliders-heading">
-    <div class="section-head"><h2 id="arm-sliders-heading">04 / Arm target controls</h2><span class="micro">Disabled unless arm streaming is enabled</span></div>
-    <div class="grid" id="sliders"></div>
-  </section>
+
   <footer class="page-foot">
-    <p class="fineprint">Joint mode sends <code>[j1..j6°, gripper mm]</code> through ServoJ. Cartesian mode sends <code>[XYZ mm, RX/RY/RZ°, gripper mm]</code> through ServoP, bounded around the measured start pose. <code>1/a</code>–<code>6/h</code> jog axes; <code>[</code>/<code>]</code> adjusts gripper; <code>0</code> holds measured pose; <code>Space</code> requests software stop. Closing the control session triggers a latched software stop.</p>
-    <span class="eyebrow">END / 01</span>
+    <p class="fineprint">Keys: <code>1/a</code>–<code>6/h</code> jog axes · <code>[</code>/<code>]</code> gripper ±5 mm · <code>0</code> hold measured pose · <code>Space</code> software stop/latch. Closing this page triggers a latched software stop.</p>
+    <span class="eyebrow">ELFIN5 / FIELD CONSOLE</span>
   </footer>
+
   <script>
     const jointNames = ['j1','j2','j3','j4','j5','j6','gripper_pos_mm'];
     const cartesianNames = ['x_mm','y_mm','z_mm','rx_deg','ry_deg','rz_deg','gripper_pos_mm'];
@@ -292,6 +711,9 @@
     let cartesianHome = Array(6).fill(0);
     const measuredJoint = Array(7).fill(0);
     let measuredCartesian = Array(6).fill(0);
+    let lastVlaPredicted = null;
+    let lastVlaApplied = null;
+    let lastVlaPolicySnapshot = {};
     let controlMode = 'joint';
     let names = jointNames;
     let limits = jointBounds;
@@ -304,6 +726,24 @@
     let gripperTargetPending = false;
     const inputs = [];
     const cards = [];
+
+    // Workflow tab switching (keeps all DOM elements mounted for telemetry updates)
+    function selectTab(which) {
+      const isVla = which === 'vla';
+      document.getElementById('tab-vla').classList.toggle('is-active', isVla);
+      document.getElementById('tab-vla').setAttribute('aria-selected', String(isVla));
+      document.getElementById('panel-vla').hidden = !isVla;
+      document.getElementById('tab-record').classList.toggle('is-active', !isVla);
+      document.getElementById('tab-record').setAttribute('aria-selected', String(!isVla));
+      document.getElementById('panel-record').hidden = isVla;
+    }
+    document.getElementById('tab-vla').onclick = () => selectTab('vla');
+    document.getElementById('tab-record').onclick = () => selectTab('record');
+
+    function fmtVec(vec) {
+      if (!Array.isArray(vec)) return '—';
+      return '[' + vec.map((v, i) => Number(v).toFixed(i === 6 ? 1 : 2)).join(', ') + ']';
+    }
     function unitFor(index) {
       if (index === 6) return 'mm';
       if (controlMode === 'joint') return '°';
@@ -312,22 +752,40 @@
     function renderCurrent(index) {
       const current = controlMode === 'joint' ? measuredJoint[index] : measuredCartesian[index];
       const text = index === 6
-        ? `Fake normalized feedback: ${Number(measuredJoint[index] || 0).toFixed(2)}`
+        ? `Echo: ${Number(measuredJoint[index] || 0).toFixed(1)} mm`
         : (current === undefined ? '—' : `${Number(current).toFixed(2)} ${unitFor(index)}`);
       document.getElementById(`current-${index}`).textContent = text;
     }
     function renderAction() {
       const values = document.getElementById('action-values');
       values.replaceChildren();
-      document.getElementById('action-heading-title').textContent = controlMode === 'joint' ? 'VLA action input · slider stand-in' : 'Cartesian teleop target · ServoP';
-      document.getElementById('action-heading-units').textContent = controlMode === 'joint' ? 'Absolute target · joints ° · gripper mm' : 'Absolute TCP target · XYZ mm · RX/RY/RZ ° · gripper mm';
+      document.getElementById('action-heading-title').textContent = vlaActive
+        ? `02 / Live State & VLA ${vlaLive ? 'LIVE' : 'DRY RUN'} Inspector`
+        : (controlMode === 'joint' ? '02 / Live State & Action Inspector' : '02 / Cartesian Telemetry · ServoP');
+      document.getElementById('action-heading-units').textContent = controlMode === 'joint'
+        ? 'Measured vs Target/Policy · joints ° · gripper mm'
+        : 'Absolute TCP · XYZ mm · RX/RY/RZ ° · gripper mm';
       names.forEach((name, i) => {
         const unit = unitFor(i);
-        const item = document.createElement('div'); item.className = 'action-value';
-        item.innerHTML = `<span>${name} · ${unit}</span><strong>${Number(target[i]).toFixed(i === 6 ? 1 : 2)}</strong>`;
+        const decimals = i === 6 ? 1 : 2;
+        const measured = i === 6
+          ? measuredJoint[6]
+          : (controlMode === 'joint' ? measuredJoint[i] : measuredCartesian[i]);
+        const primaryVal = (vlaActive && Array.isArray(lastVlaApplied))
+          ? lastVlaApplied[i]
+          : target[i];
+        const predVal = (vlaActive && Array.isArray(lastVlaPredicted))
+          ? lastVlaPredicted[i]
+          : null;
+        const item = document.createElement('div');
+        item.className = 'action-value';
+        const subText = predVal !== null
+          ? `now ${Number(measured || 0).toFixed(decimals)} · raw ${Number(predVal).toFixed(decimals)}`
+          : `now ${Number(measured || 0).toFixed(decimals)} ${unit}`;
+        item.innerHTML = `<span class="av-label">${i === 6 ? 'gripper' : name} · ${unit}</span><strong class="av-target">${Number(primaryVal).toFixed(decimals)}</strong><span class="av-sub">${subText}</span>`;
         values.append(item);
       });
-      document.getElementById('action-vector').textContent = JSON.stringify(target.map(Number));
+      document.getElementById('action-vector').textContent = fmtVec(target);
     }
     function applyMode(mode, pose) {
       if (mode === 'cartesian') {
@@ -351,10 +809,10 @@
       controlMode = mode;
       document.getElementById('control-mode').value = mode;
       document.getElementById('enable').textContent = `Enable ${mode === 'joint' ? 'ServoJ' : 'ServoP'} hold/stream`;
-      document.getElementById('control-mode').disabled = !connected || streaming;
+      document.getElementById('control-mode').disabled = !connected || streaming || vlaActive;
       cards.forEach((card, i) => {
         const unit = unitFor(i);
-        card.querySelector('.joint-name').textContent = i === 6 ? 'gripper position target' : names[i];
+        card.querySelector('.joint-name').textContent = i === 6 ? 'gripper target' : names[i];
         inputs[i].min = limits[i][0]; inputs[i].max = limits[i][1];
         inputs[i].step = i === 6 ? 1 : (mode === 'joint' ? 0.1 : (i < 3 ? 1 : 0.5));
         inputs[i].value = target[i];
@@ -366,10 +824,10 @@
     names.forEach((name, i) => {
       const card = document.createElement('section'); card.className = 'joint'; cards.push(card);
       const unit = unitFor(i);
-      const current = i === 6 ? 'Fake normalized feedback: 0.00' : `— ${unit}`;
+      const current = i === 6 ? 'Echo: 0.0 mm' : `— ${unit}`;
       const step = i === 6 ? '1' : '0.1';
-      const display = `0 ${unit}`;
-      card.innerHTML = `<header><span class="joint-name">${i === 6 ? 'gripper position target' : name}</span><span id="current-${i}">${current}</span></header><input aria-label="${name} target" type="range" min="${limits[i][0]}" max="${limits[i][1]}" step="${step}" value="0"><div class="reading"><span>target</span><span id="target-${i}">${display}</span></div>`;
+      const display = `0.0 ${unit}`;
+      card.innerHTML = `<header><span class="joint-name">${i === 6 ? 'gripper target' : name}</span><span id="current-${i}">${current}</span></header><input aria-label="${name} target" type="range" min="${limits[i][0]}" max="${limits[i][1]}" step="${step}" value="0"><div class="reading"><span>target</span><span id="target-${i}">${display}</span></div>`;
       const input = card.querySelector('input'); inputs.push(input);
       input.addEventListener('input', () => {
         target[i] = Number(input.value);
@@ -391,29 +849,42 @@
       }
       sliders.append(card);
     });
-    // Keep the gripper slider beside the camera previews for the gripper-first workflow.
     document.getElementById('gripper-control-slot').append(cards[6]);
     renderAction();
+
     const msg = text => { document.getElementById('message').textContent = text || ''; };
     const request = async (path, body) => {
       const response = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body || {})});
       const data = await response.json(); if (!response.ok) throw new Error(data.detail || response.statusText); return data;
     };
+
+    function updateAdvancedSummary() {
+      const dev = document.getElementById('vla-device').value.toUpperCase();
+      const chunk = document.getElementById('vla-chunk-actions').value || '16';
+      document.getElementById('vla-adv-summary').textContent = `Advanced · ${dev} · ${chunk} actions/chunk`;
+    }
+    document.getElementById('vla-device').onchange = updateAdvancedSummary;
+    document.getElementById('vla-chunk-actions').oninput = updateAdvancedSummary;
+    updateAdvancedSummary();
+
     function updateGripperControls(status) {
       const gripper = status.gripper || {};
       gripperHardwareEnabled = Boolean(gripper.hardware_enabled);
       gripperControlEnabled = Boolean(status.gripper_control_enabled);
       gripperCommandActive = Boolean(status.gripper_command_active);
       document.getElementById('gripper-mode').textContent = gripper.last_error
-        ? `Gripper error: ${gripper.last_error}`
-        : (gripperCommandActive ? 'Sending Robotiq target…'
-          : (gripperControlEnabled ? 'Gripper-only mode · arm stream off'
-            : (gripperHardwareEnabled ? 'TCP available · enable gripper-only mode' : 'Gripper: fake only (set ELFIN_SERVO_ALLOW_GRIPPER=true)')));
-      document.getElementById('gripper-rail-status').textContent = gripper.last_error
-        ? 'GRIPPER ERROR'
-        : (gripperCommandActive ? 'COMMAND IN PROGRESS'
-          : (gripperControlEnabled ? 'CONTROL ENABLED' : (gripperHardwareEnabled ? 'READY TO ENABLE' : 'CONTROL LOCKED')));
-      document.getElementById('enable-gripper').disabled = !connected || !gripperHardwareEnabled || streaming || gripperControlEnabled || gripperCommandActive;
+        ? `Gripper err`
+        : (gripperCommandActive ? 'Gripper: moving…'
+          : (gripperControlEnabled ? 'Gripper-only ON'
+            : (gripperHardwareEnabled ? 'Gripper: ready' : 'Gripper: fake only')));
+      const railPill = document.getElementById('gripper-rail-status');
+      railPill.textContent = gripper.last_error
+        ? 'ERROR'
+        : (gripperCommandActive ? 'MOVING'
+          : (gripperControlEnabled ? 'ENABLED' : (gripperHardwareEnabled ? 'READY' : 'LOCKED')));
+      railPill.classList.toggle('is-live', gripperControlEnabled && !gripper.last_error);
+      railPill.classList.toggle('is-alert', Boolean(gripper.last_error));
+      document.getElementById('enable-gripper').disabled = !connected || !gripperHardwareEnabled || streaming || gripperControlEnabled || gripperCommandActive || vlaActive;
       document.getElementById('disable-gripper').disabled = !gripperControlEnabled || gripperCommandActive || vlaActive;
       inputs.forEach((input, index) => {
         input.disabled = vlaActive || (index === 6 && !streaming && !gripperControlEnabled);
@@ -423,6 +894,7 @@
     function updateRecordingControls(recording = {}) {
       const active = Boolean(recording.active);
       const datasetOpen = Boolean(recording.dataset_open);
+      document.getElementById('dot-record').classList.toggle('is-running', active);
       const ready = recording.ready ?? Boolean(
         recording.available
         && recording.connected
@@ -438,7 +910,7 @@
           : (!recording.websocket_active
             ? 'Keep this control page connected; its WebSocket is not active.'
             : (!recording.gripper_control_enabled
-              ? 'Enable gripper-only control first.'
+              ? 'Enable gripper-only control below first.'
               : (vlaActive ? 'Stop the VLA policy before recording.'
                 : (recording.streaming ? 'Stop the bridge arm stream before recording.' : '')))));
       document.getElementById('record-start').disabled = !ready || active;
@@ -456,30 +928,37 @@
       document.getElementById('record-status').textContent = text;
     }
     function updateVlaControls(policy = {}) {
+      lastVlaPolicySnapshot = policy;
       vlaActive = Boolean(policy.active);
       vlaLive = Boolean(policy.live);
       vlaLoaded = Boolean(policy.loaded);
       vlaLoading = Boolean(policy.loading);
+      lastVlaPredicted = policy.last_prediction || null;
+      lastVlaApplied = policy.last_applied || null;
+      document.getElementById('dot-vla').classList.toggle('is-running', vlaActive);
       const checkpointSelected = Boolean(document.getElementById('vla-checkpoint').value);
-      const ready = connected && socketReady && !streaming && !gripperControlEnabled && !vlaActive;
+      const ready = connected && socketReady && !streaming && !stopLatched && !gripperControlEnabled && !vlaActive;
+      const bothChecked = document.getElementById('confirm').checked && document.getElementById('confirm-gripper').checked;
       const blockedReason = !policy.available
         ? 'Start the web app with the LeRobot environment.'
         : (!connected
           ? 'Connect to the robot first.'
           : (!socketReady
-            ? 'The control WebSocket is not connected.'
-            : (streaming
-              ? 'Stop manual ServoJ/ServoP first.'
-              : (gripperControlEnabled
-                ? 'Disable gripper-only mode first.'
-                : (!motionAllowed
-                  ? 'Restart with ELFIN_SERVO_ALLOW_MOTION=true for live motion.'
-                  : (!gripperHardwareEnabled
-                    ? 'Restart with ELFIN_SERVO_ALLOW_GRIPPER=true for live gripper actions.'
-                    : ''))))));
+            ? 'Control WebSocket is not connected.'
+            : (stopLatched
+              ? 'Reset software stop first.'
+              : (streaming
+                ? 'Stop manual ServoJ/ServoP first.'
+                : (gripperControlEnabled
+                  ? 'Disable gripper-only mode below first.'
+                  : (!motionAllowed
+                    ? 'Restart with ELFIN_SERVO_ALLOW_MOTION=true for live motion.'
+                    : (!gripperHardwareEnabled
+                      ? 'Restart with ELFIN_SERVO_ALLOW_GRIPPER=true for live gripper.'
+                      : (!bothChecked ? 'Check both safety boxes in the top bar for live VLA.' : ''))))))));
       document.getElementById('vla-load').disabled = vlaLoading || vlaActive || !policy.available || !checkpointSelected;
       document.getElementById('vla-dry-run').disabled = !vlaLoaded || !ready;
-      document.getElementById('vla-live').disabled = !vlaLoaded || !ready || !motionAllowed || !gripperHardwareEnabled || !document.getElementById('confirm').checked || !document.getElementById('confirm-gripper').checked;
+      document.getElementById('vla-live').disabled = !vlaLoaded || !ready || !motionAllowed || !gripperHardwareEnabled || !bothChecked;
       document.getElementById('vla-stop').disabled = !vlaActive;
       document.getElementById('vla-unload').disabled = !vlaLoaded || vlaActive || vlaLoading;
       document.getElementById('vla-refresh-jobs').disabled = vlaActive || vlaLoading;
@@ -494,24 +973,32 @@
       const text = policy.error
         ? `VLA error: ${policy.error}`
         : (vlaLoading ? 'Loading checkpoint and processors…'
-          : (vlaActive ? `VLA ${vlaLive ? 'LIVE' : 'DRY RUN'} · ${policy.job_name || ''} · ${policy.device || ''} · playback ${Math.round((policy.policy_speed ?? 1) * 100)}% · joint limit ${Math.round((policy.joint_speed ?? 1) * 100)}% · ${policy.actions_buffered || 0} queued · ${policy.actions_skipped || 0} elapsed actions skipped · ${policy.chunks_expired || 0} chunks expired`
-            : (vlaLoaded ? `Loaded ${policy.job_name || 'checkpoint'} · ${policy.device || ''} · task: ${policy.task || ''}${blockedReason ? ` · ${blockedReason}` : ''}`
-              : (policy.available ? 'Select a trained SmolVLA job, then load it.' : 'Start this web app in the LeRobot environment to load SmolVLA.'))));
+          : (vlaActive ? `VLA ${vlaLive ? 'LIVE' : 'DRY RUN'} · ${policy.job_name || ''} (${policy.device || ''}) · speed ${Math.round((policy.policy_speed ?? 1) * 100)}% / step ${Math.round((policy.joint_speed ?? 1) * 100)}% · queued ${policy.actions_buffered || 0} · skipped ${policy.actions_skipped || 0} · expired ${policy.chunks_expired || 0}`
+            : (vlaLoaded ? `Loaded ${policy.job_name || 'checkpoint'} (${policy.device || ''})${blockedReason ? ` · ${blockedReason}` : ' · Ready'}`
+              : (policy.available ? 'Select a trained SmolVLA job, then click Load checkpoint.' : 'Start this web app in the LeRobot environment to load SmolVLA.'))));
       document.getElementById('vla-status').textContent = text;
-      const predicted = policy.last_prediction;
-      const applied = policy.last_applied;
-      document.getElementById('vla-action-output').textContent = predicted
-        ? `policy [deg/mm] ${JSON.stringify(predicted)} · applied ${JSON.stringify(applied)}`
+      document.getElementById('vla-action-output').textContent = lastVlaPredicted
+        ? `raw ${fmtVec(lastVlaPredicted)}  →  applied ${fmtVec(lastVlaApplied)}`
         : (vlaActive ? 'Waiting for first policy chunk…' : 'No policy action yet.');
-      document.getElementById('connection').textContent = vlaActive
+
+      const connPill = document.getElementById('connection');
+      connPill.textContent = vlaActive
         ? `Connected · VLA ${vlaLive ? 'LIVE' : 'DRY RUN'}`
-        : (connected ? (streaming ? `Connected · Servo${policy.stream_mode === 'cartesian' ? 'P' : 'J'} streaming` : (gripperControlEnabled ? 'Connected · gripper-only control' : 'Connected · read-only')) : 'Disconnected');
+        : (connected ? (streaming ? `Connected · Servo${controlMode === 'cartesian' ? 'P' : 'J'}` : (gripperControlEnabled ? 'Connected · Gripper-only' : 'Connected · Read-only')) : 'Disconnected');
+      connPill.classList.toggle('is-live', vlaLive || streaming);
+
       document.getElementById('enable').disabled = !connected || !motionAllowed || !socketReady || streaming || stopLatched || gripperControlEnabled || vlaActive;
       document.getElementById('control-mode').disabled = !connected || streaming || vlaActive;
       inputs.forEach((input, index) => {
         input.disabled = vlaActive || (index === 6 && !streaming && !gripperControlEnabled);
       });
+      renderAction();
     }
+
+    // Re-evaluate button states immediately when either safety checkbox changes
+    document.getElementById('confirm').onchange = () => updateVlaControls(lastVlaPolicySnapshot);
+    document.getElementById('confirm-gripper').onchange = () => updateVlaControls(lastVlaPolicySnapshot);
+
     async function refreshPolicyJobs() {
       try {
         const response = await fetch('/api/policy/checkpoints');
@@ -568,12 +1055,12 @@
     };
     document.getElementById('enable-gripper').onclick = async () => {
       if (!document.getElementById('confirm-gripper').checked) {
-        msg('Confirm the gripper work area is clear first.'); return;
+        msg('Check "Gripper area clear" in the top bar first.'); return;
       }
       try {
         await request('/api/gripper/enable', {confirm_safety:true});
         await refreshStatus();
-        msg('Gripper-only control enabled. The app will not command arm joints in this mode.');
+        msg('Gripper-only control enabled. Arm joints remain off in this mode.');
       } catch (e) { msg(e.message); }
     };
     document.getElementById('disable-gripper').onclick = async () => {
@@ -615,6 +1102,7 @@
     document.getElementById('vla-refresh-jobs').onclick = () => { void refreshPolicyJobs(); };
     document.getElementById('vla-load').onclick = async () => {
       try {
+        msg('Loading SmolVLA checkpoint…');
         const result = await request('/api/policy/load', {
           checkpoint_id:document.getElementById('vla-checkpoint').value,
           dataset_root:document.getElementById('vla-dataset-root').value,
@@ -636,15 +1124,15 @@
           joint_speed:Number(document.getElementById('vla-joint-speed').value),
         });
         updateVlaControls(result);
-        msg('VLA dry-run active: predictions are logged/displayed; no arm actions are sent.');
+        msg('VLA dry-run active: predictions are displayed in the inspector; no arm actions are sent.');
       } catch (e) { msg(`Could not start VLA dry-run: ${e.message}`); }
     };
     document.getElementById('vla-live').onclick = async () => {
       if (!document.getElementById('confirm').checked) {
-        msg('Confirm the workcell and physical E-stop check before live VLA motion.'); return;
+        msg('Confirm "Workcell + E-stop checked" in the top bar before live VLA motion.'); return;
       }
       if (!document.getElementById('confirm-gripper').checked) {
-        msg('Confirm the gripper work area is clear before live VLA motion.'); return;
+        msg('Confirm "Gripper area clear" in the top bar before live VLA motion.'); return;
       }
       try {
         const result = await request('/api/policy/start', {
@@ -653,7 +1141,7 @@
           joint_speed:Number(document.getElementById('vla-joint-speed').value),
         });
         updateVlaControls(result);
-        msg('VLA LIVE enabled. The model drives the 15 Hz ServoJ stream; press Space or SOFTWARE STOP to abort.');
+        msg('VLA LIVE enabled. Model drives 15 Hz ServoJ; press Space or STOP / LATCH to abort.');
       } catch (e) { msg(`Could not enable VLA live mode: ${e.message}`); }
     };
     document.getElementById('vla-stop').onclick = async () => {
@@ -662,7 +1150,7 @@
         updateVlaControls(result);
         streaming = false;
         await refreshStatus();
-        msg('VLA policy stopped. Arm stream stopped cleanly; you can start another run or switch modes.');
+        msg('VLA policy stopped cleanly. You can adjust speed settings or start another run.');
       } catch (e) { msg(`Could not stop VLA policy: ${e.message}`); }
     };
     document.getElementById('vla-unload').onclick = async () => {
@@ -683,18 +1171,19 @@
         limits = controlMode === 'joint' ? jointBounds : cartesianBounds;
         renderAction();
       }
-      document.getElementById('control-mode').disabled = !connected || streaming;
-      document.getElementById('connection').textContent = connected
-        ? (streaming
-          ? `Connected · Servo${s.stream_mode === 'cartesian' ? 'P' : 'J'} streaming`
-          : (gripperControlEnabled ? 'Connected · gripper-only control' : 'Connected · read-only'))
-        : 'Disconnected';
-      document.getElementById('motion').textContent = s.estop_latched ? 'Software stop latched' : (motionAllowed ? 'Motion configured · confirmation required' : 'Motion disabled by server config');
+      document.getElementById('control-mode').disabled = !connected || streaming || vlaActive;
+      const motionPill = document.getElementById('motion');
+      motionPill.textContent = s.estop_latched ? 'STOP LATCHED' : (streaming ? `Servo${s.stream_mode === 'cartesian' ? 'P' : 'J'} ON` : (motionAllowed ? 'Motion armed' : 'Motion disabled'));
+      motionPill.classList.toggle('is-alert', Boolean(s.estop_latched));
+      motionPill.classList.toggle('is-live', Boolean(streaming && !s.estop_latched));
       updateGripperControls(s);
       updateRecordingControls(s.web_recording);
       updateVlaControls(s.vla_policy);
       document.getElementById('rate').textContent = s.stream_hz;
-      document.getElementById('connect').disabled = connected;
+      const connBtn = document.getElementById('connect');
+      connBtn.disabled = connected;
+      connBtn.classList.toggle('primary', !connected);
+      connBtn.textContent = connected ? '01 / Connected' : '01 / Connect · read only';
     }
     function setTarget(index, value) {
       target[index] = Math.max(limits[index][0], Math.min(limits[index][1], value));
@@ -708,7 +1197,7 @@
       if (event.target instanceof HTMLElement && event.target.matches('input, textarea, select, button')) return;
       if (event.code === 'Space') {
         event.preventDefault();
-        try { await request('/api/stop'); streaming = false; await refreshStatus(); msg('Software stop requested.'); }
+        try { await request('/api/stop'); streaming = false; await refreshStatus(); msg('Software stop requested and latched.'); }
         catch (e) { msg(`Stop request error: ${e.message}`); }
         return;
       }
@@ -746,7 +1235,7 @@
       } catch (e) { msg(e.message); }
     };
     document.getElementById('enable').onclick = async () => {
-      if (!document.getElementById('confirm').checked) { msg('Check the physical safety confirmation first.'); return; }
+      if (!document.getElementById('confirm').checked) { msg('Check "Workcell + E-stop checked" in the top bar first.'); return; }
       try { await request('/api/enable', {confirm_safety:true, mode:controlMode}); streaming = true; await refreshStatus(); msg(`${controlMode === 'joint' ? 'ServoJ' : 'ServoP'} stream enabled.`); }
       catch (e) { msg(e.message); }
     };
@@ -777,12 +1266,13 @@
           }
           const gripper = Number(data.observation.gripper_state[0]);
           measuredJoint[6] = data.observation.gripper_target_mm[0];
-          document.getElementById('current-6').textContent = `Fake normalized feedback: ${gripper.toFixed(2)}`;
+          document.getElementById('current-6').textContent = `Echo: ${Number(measuredJoint[6] || 0).toFixed(1)} mm (${gripper.toFixed(2)})`;
           Object.entries(data.cameras || {}).forEach(([name, camera]) => {
-            const label = camera.last_error ? `Unavailable: ${camera.last_error}` : (camera.frames ? `${camera.frames} frames · ${camera.last_frame_age_sec}s old` : 'Waiting for first frame');
+            const label = camera.last_error ? `Unavailable: ${camera.last_error}` : (camera.frames ? `${camera.frames}f · ${camera.last_frame_age_sec}s` : 'Waiting…');
             document.getElementById(`status-${name}`).textContent = label;
           });
           streaming = data.streaming;
+          stopLatched = data.estop_latched;
           updateGripperControls({
             gripper: data.gripper,
             gripper_control_enabled: data.gripper_control_enabled,
@@ -790,14 +1280,11 @@
           });
           updateRecordingControls(data.web_recording);
           updateVlaControls(data.vla_policy);
-          document.getElementById('connection').textContent = vlaActive
-            ? `Connected · VLA ${vlaLive ? 'LIVE' : 'DRY RUN'}`
-            : (streaming
-              ? `Connected · Servo${controlMode === 'cartesian' ? 'P' : 'J'} streaming`
-              : (gripperControlEnabled ? 'Connected · gripper-only control' : 'Connected · read-only'));
-          document.getElementById('motion').textContent = data.estop_latched ? 'Software stop latched' : (streaming ? `Servo${controlMode === 'cartesian' ? 'P' : 'J'} streaming` : (motionAllowed ? 'Motion configured' : 'Motion disabled by server config'));
-          stopLatched = data.estop_latched;
-          document.getElementById('control-mode').disabled = !connected || streaming;
+          const motionPill = document.getElementById('motion');
+          motionPill.textContent = data.estop_latched ? 'STOP LATCHED' : (streaming ? `Servo${controlMode === 'cartesian' ? 'P' : 'J'} ON` : (motionAllowed ? 'Motion armed' : 'Motion disabled'));
+          motionPill.classList.toggle('is-alert', Boolean(data.estop_latched));
+          motionPill.classList.toggle('is-live', Boolean(streaming && !data.estop_latched));
+          document.getElementById('control-mode').disabled = !connected || streaming || vlaActive;
         } else if (data.type === 'error') { msg(data.message); streaming = false; refreshStatus(); }
       };
       ws.onclose = () => { socketReady = false; streaming = false; refreshStatus(); };
@@ -815,7 +1302,7 @@
       });
       try {
         const result = await request('/api/gripper', {position_mm:commandTarget});
-        document.getElementById('current-6').textContent = `Fake normalized feedback: ${Number(result.fake_feedback_normalized).toFixed(2)}`;
+        document.getElementById('current-6').textContent = `Echo: ${Number(commandTarget).toFixed(1)} mm (${Number(result.fake_feedback_normalized).toFixed(2)})`;
       } catch (e) {
         msg(`Gripper command failed: ${e.message}`);
       } finally {
