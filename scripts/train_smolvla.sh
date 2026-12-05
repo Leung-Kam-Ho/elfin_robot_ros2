@@ -91,6 +91,14 @@ DEVICE="${DEVICE:-$AUTO_DEVICE}"
 TRAIN_DTYPE="${TRAIN_DTYPE:-$AUTO_DTYPE}"
 USE_AMP="${USE_AMP:-$AUTO_AMP}"
 IMAGE_TRANSFORMS="${IMAGE_TRANSFORMS:-true}"
+if [[ -z "${IMAGE_TRANSFORMS_BACKEND:-}" ]]; then
+  if [[ "$DEVICE" == "cuda" ]]; then
+    IMAGE_TRANSFORMS_BACKEND="gpu"
+  else
+    IMAGE_TRANSFORMS_BACKEND="dataloader"
+  fi
+fi
+IMAGE_TRANSFORMS_GPU_COMPILE="${IMAGE_TRANSFORMS_GPU_COMPILE:-false}"
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 JOB_NAME="${JOB_NAME:-${PROFILE}_${TIMESTAMP}}"
 OUTPUT_DIR="${OUTPUT_DIR:-$ROOT_DIR/outputs/train/smolvla_elfin5/$JOB_NAME}"
@@ -103,7 +111,7 @@ fi
 mkdir -p "$(dirname "$OUTPUT_DIR")"
 echo "Training profile: $PROFILE"
 echo "Dataset: $DATASET_REPO_ID ($DATASET_ROOT)"
-echo "Device/dtype: $DEVICE / $TRAIN_DTYPE; batch=$BATCH_SIZE; gradient accumulation=$GRAD_ACCUM_STEPS; image_transforms=$IMAGE_TRANSFORMS"
+echo "Device/dtype: $DEVICE / $TRAIN_DTYPE; batch=$BATCH_SIZE; gradient accumulation=$GRAD_ACCUM_STEPS; image_transforms=$IMAGE_TRANSFORMS ($IMAGE_TRANSFORMS_BACKEND)"
 echo "Starting checkpoint: $PRETRAINED_PATH"
 echo "Steps: $STEPS; output: $OUTPUT_DIR"
 if [[ "$DEVICE" == "mps" ]]; then
@@ -121,6 +129,8 @@ PYTHONPATH="$PYTHONPATH" uv run --project lerobot_robot_elfin5 lerobot-train \
   --dataset.root="$DATASET_ROOT" \
   --dataset.video_backend=pyav \
   --dataset.image_transforms.enable="$IMAGE_TRANSFORMS" \
+  --dataset.image_transforms.backend="$IMAGE_TRANSFORMS_BACKEND" \
+  --dataset.image_transforms.gpu_compile="$IMAGE_TRANSFORMS_GPU_COMPILE" \
   --rename_map='{"observation.images.top":"observation.images.camera1","observation.images.wrist":"observation.images.camera2"}' \
   --batch_size="$BATCH_SIZE" \
   --accelerator.gradient_accumulation.steps="$GRAD_ACCUM_STEPS" \
