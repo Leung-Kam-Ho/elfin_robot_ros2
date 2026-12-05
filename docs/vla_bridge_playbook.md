@@ -397,6 +397,44 @@ robot safety layer validates 0..140 mm but does not joint-step-clamp the gripper
 Do not remove or weaken these protections to compensate for a poorly trained
 policy.
 
+### Lesson learned: align asynchronous action chunks to their observation
+
+When multiple trained policies shook instead of completing the task, an offline
+review found a common rollout defect—not evidence that every model had the same
+training problem. The original runtime requested a new 16-action chunk when six
+actions remained in the current chunk, then played the **first** action of the
+new chunk after those six actions had already been executed. That new chunk was
+conditioned on the earlier observation, approximately 0.4 seconds in the past
+at 15 Hz. Its first target could pull the arm back toward where it had been.
+Per-tick safety clamping limits the size of a command; it does not prevent
+repeated direction reversals.
+
+Offline reproduction with recorded trajectories and a trained checkpoint found
+chunk-boundary jumps of roughly 1.7–4.1 degrees on the largest joint across four
+selected moving segments. This made chunk timing a strong candidate for the
+observed shaking; it was not a live action trace and did not prove the defect was
+the sole cause.
+
+The runtime now tags each chunk with its request tick and monotonic request time.
+At handoff and subsequent dispatch, it skips actions whose expected control
+ticks have already elapsed, accounting for both tick count and wall-clock delay.
+Fully elapsed or stale chunks are discarded; the controller holds while fresh
+inference is requested. The UI shows **elapsed actions skipped** and **chunks
+expired**. Skips are normal during prefetch: with the default six-action
+overlap, starting the next chunk around index 6 is expected. Frequent expired
+chunks or long holds mean inference/control latency may exceed the chunk horizon;
+inspect latency and select an appropriate chunk length rather than weakening
+safety limits. Very short chunks can expire before asynchronous inference
+returns.
+
+An offline static-frame test with the trained base checkpoint confirmed chunk
+handoffs began at index 6 after the initial inference warm-up. Deterministic
+regression tests cover overlap, delayed inference/control, stale chunks, and
+camera outages in `elfin5_vla_bridge/tests/test_vla_chunk_alignment.py`. This
+fix was validated offline; it does **not** establish physical smoothness or task
+success. Use dry-run and inspect a timestamped raw/applied action trace before
+any supervised hardware test.
+
 The web UI/API currently supports SmolVLA only. A different VLA needs a policy
 adapter that loads its checkpoint and processors, produces the expected
 observation format, and converts its action space into the robot's declared
@@ -452,12 +490,37 @@ Stop live control. Compare the UI's raw `policy [deg/mm]` vector with `applied`:
 - Applied values change but the physical gripper does not: inspect hardware
   errors/acknowledgements.
 - Raw joint actions oscillate: focus on demonstration consistency, task
-  variation, visual setup, and dry-run predictions before hardware.
+  variation, visual setup, chunk handoff timing, and dry-run predictions before
+  hardware.
 
-Twenty-five demonstrations / 10,887 highly correlated frames are a pilot. Add
-varied successful episodes and held-out evaluation; more training steps alone
-cannot supply missing behavior. Do not diagnose model quality by repeatedly
-trying live hardware.
+When several models behave alike, inspect the **shared** recording, processor,
+and control paths before retraining. In the Elfin investigation:
+
+- The then-current merged dataset reported **53 episodes / 25,887 frames**.
+  Two recent full checkpoints had saved seven-element feature configurations,
+  camera rename maps, and state/action mean/std tensors matching that dataset.
+  An offline check confirmed state normalization and action unnormalization;
+  this made a simple radians/degrees or missing-processor mismatch unlikely for
+  those checkpoints. Repeat the check for the checkpoint actually selected;
+  metadata from a different run or a dataset replaced at the same path can
+  differ.
+- All 25,887 recorded gripper action values equaled the corresponding observation's
+  gripper command echo, and approximately 97% of consecutive gripper states were
+  unchanged. Joint actions were approximated from the next measured pose; about
+  53% of frames had every joint action within 0.1 degrees of its observed joint
+  position. Low per-frame loss can therefore reward holding or copying state.
+- Do not conclude that the model can *only* copy the gripper value: in a small
+  offline test at selected points before gripper transitions, later predictions
+  in the action chunk often anticipated changes better than a hold baseline.
+  Those points were from training episodes, not held-out success evaluation.
+- The two recent full runs used batch 8, gradient accumulation 2, and 20,000
+  displayed batch steps—about 10,000 optimizer updates in the installed training
+  loop. Their saved configs had no held-out evaluation. A low training loss is
+  not proof of generalization or physical task success.
+
+Add varied successful episodes and held-out evaluation; more training steps
+alone cannot supply missing behavior. Do not diagnose model quality by
+repeatedly trying live hardware.
 
 ### Training appears faster on MPS
 
@@ -516,5 +579,6 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 uv run pytest
 The web bridge tests use fake transport/cameras and verify read-only connect,
 joint/Cartesian routes, passive recording, dry-run with no ServoJ, mocked live
 actions through `send_action()`, live confirmation gates, WebSocket-disconnect
-recording logs, and transient telemetry-read recovery. Passing mocked tests does
-not certify real hardware behavior; commission one interface at a time.
+recording logs, transient telemetry-read recovery, and asynchronous action-chunk
+alignment. Passing mocked tests does not certify real hardware behavior;
+commission one interface at a time.

@@ -142,6 +142,9 @@ class FakeVlaController:
     def rate_limit_gripper(self, action):
         return list(action)
 
+    def limit_joint_action(self, action, _previous=None):
+        return list(action)
+
     @property
     def hold_action(self):
         return self.last

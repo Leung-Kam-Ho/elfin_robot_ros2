@@ -7,10 +7,13 @@ import queue
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+from elfin5_vla_bridge.rates import CONTROL_HZ
 
 
 ACTION_NAMES = ("j1", "j2", "j3", "j4", "j5", "j6", "gripper_pos_mm")
@@ -18,6 +21,40 @@ CAMERA_RENAME_MAP = {
     "observation.images.top": "observation.images.camera1",
     "observation.images.wrist": "observation.images.camera2",
 }
+
+
+@dataclass
+class _ActionChunk:
+    """Actions tied to the observation tick and time that produced them."""
+
+    requested_at: float
+    requested_tick: int
+    actions: deque[list[float]]
+    consumed: int = 0
+    last_action: list[float] | None = None
+
+    def elapsed_index(self, *, now: float, tick: int, playback_speed: float) -> int:
+        # Account for both completed control ticks and a delayed control loop.
+        # A queued action's index is relative to the observation that created it.
+        elapsed_ticks = max(
+            tick - self.requested_tick,
+            max(0.0, now - self.requested_at) * CONTROL_HZ,
+        )
+        return int(elapsed_ticks * playback_speed + 1e-9)
+
+    def discard_elapsed(self, *, elapsed_index: int) -> int:
+        skipped = 0
+        while self.actions and self.consumed < elapsed_index:
+            self.actions.popleft()
+            self.consumed += 1
+            skipped += 1
+        return skipped
+
+    def pop(self) -> list[float]:
+        action = self.actions.popleft()
+        self.consumed += 1
+        self.last_action = action
+        return action
 
 
 def _mps_available(torch_module: Any) -> bool:
@@ -61,6 +98,9 @@ class SmolVLAPolicyRuntime:
         self.max_hold_sec = 3.0
         self.gripper_deadband_mm = 5.0
         self.gripper_min_interval_sec = 0.5
+        self.policy_speed = 1.0
+        self.joint_speed = 1.0
+        self._max_joint_step_deg = 0.0
 
         self.metadata: Any = None
         self.features: dict[str, Any] | None = None
@@ -73,8 +113,11 @@ class SmolVLAPolicyRuntime:
         self._inference_lock = threading.Lock()
         self._generation = 0
         self._pending = False
-        self._current_chunk: deque[list[float]] = deque()
-        self._next_chunk: deque[list[float]] | None = None
+        self._tick = 0
+        self._current_chunk: _ActionChunk | None = None
+        self._next_chunk: _ActionChunk | None = None
+        self._skipped_actions = 0
+        self._expired_chunks = 0
         self._last_prediction: list[float] | None = None
         self._last_prediction_at: float | None = None
         self._last_applied: list[float] | None = None
@@ -197,6 +240,8 @@ class SmolVLAPolicyRuntime:
         *,
         max_joint_step_deg: float,
         watchdog_sec: float,
+        policy_speed: float = 1.0,
+        joint_speed: float = 1.0,
     ) -> None:
         if not self.loaded or self.engine is None:
             raise RuntimeError("Load a SmolVLA checkpoint first")
@@ -204,14 +249,23 @@ class SmolVLAPolicyRuntime:
             raise ValueError("VLA mode must be 'dry-run' or 'live'")
         if len(initial_state) != 7 or not all(math.isfinite(float(x)) for x in initial_state):
             raise ValueError("Initial state must contain seven finite values")
+        for name, value in (("policy_speed", policy_speed), ("joint_speed", joint_speed)):
+            if isinstance(value, bool) or not math.isfinite(float(value)) or not 0.25 <= float(value) <= 1.0:
+                raise ValueError(f"{name} must be a finite number in 0.25..1.0")
+        self.policy_speed = float(policy_speed)
+        self.joint_speed = float(joint_speed)
+        self._max_joint_step_deg = float(max_joint_step_deg)
         self._generation += 1
         with self._inference_lock:
             self.engine.reset()
         self._drain(self._request_queue)
         self._drain(self._result_queue)
         self._pending = False
-        self._current_chunk.clear()
+        self._tick = 0
+        self._current_chunk = None
         self._next_chunk = None
+        self._skipped_actions = 0
+        self._expired_chunks = 0
         self._last_prediction = None
         self._last_prediction_at = time.monotonic()
         self._run_started_at = self._last_prediction_at
@@ -235,7 +289,7 @@ class SmolVLAPolicyRuntime:
         self.mode = None
         self._generation += 1
         self._pending = False
-        self._current_chunk.clear()
+        self._current_chunk = None
         self._next_chunk = None
         self._drain(self._request_queue)
         self._drain(self._result_queue)
@@ -257,6 +311,7 @@ class SmolVLAPolicyRuntime:
     def next_action(self, observation: dict[str, Any], camera_status: dict[str, Any]) -> list[float] | None:
         if not self.active or self.features is None:
             return None
+        self._tick += 1
         if not self._cameras_fresh(observation, camera_status):
             self.last_camera_status = camera_status
             self.last_error = "Waiting for fresh top/wrist camera frames"
@@ -273,7 +328,9 @@ class SmolVLAPolicyRuntime:
         now = time.monotonic()
         try:
             while True:
-                generation, requested_at, _completed_at, actions, error = self._result_queue.get_nowait()
+                generation, requested_at, requested_tick, _completed_at, actions, error = (
+                    self._result_queue.get_nowait()
+                )
                 if generation != self._generation:
                     continue
                 self._pending = False
@@ -281,27 +338,70 @@ class SmolVLAPolicyRuntime:
                     self.last_error = str(error)
                     raise RuntimeError(f"SmolVLA inference failed: {error}") from error
                 if now - requested_at > self.max_observation_age_sec:
+                    self._expired_chunks += 1
                     self.last_error = f"Dropped stale policy chunk ({now - requested_at:.2f}s old)"
                     continue
                 if actions:
-                    if self._current_chunk:
-                        self._next_chunk = deque(actions)
+                    chunk = _ActionChunk(requested_at, requested_tick, deque(actions))
+                    if self._current_chunk is not None:
+                        self._next_chunk = chunk
                     else:
-                        self._current_chunk = deque(actions)
+                        self._current_chunk = chunk
                     self.last_error = None
                 break
         except queue.Empty:
             pass
 
-        if not self._current_chunk and self._next_chunk is not None:
-            self._current_chunk, self._next_chunk = self._next_chunk, None
-        if not self._pending and self._next_chunk is None and len(self._current_chunk) <= self.refill_actions:
-            self._put_latest(self._request_queue, (self._generation, now, frame))
+        # A prefetched chunk starts at its observation, not at the handoff.
+        # Drop all steps that have already elapsed before applying it, including
+        # steps lost to inference latency, camera outages or slow TCP calls.
+        repeat_action = None
+        while True:
+            if self._current_chunk is None:
+                self._current_chunk, self._next_chunk = self._next_chunk, None
+            chunk = self._current_chunk
+            if chunk is None:
+                break
+            elapsed_index = chunk.elapsed_index(
+                now=now, tick=self._tick, playback_speed=self.policy_speed
+            )
+            if now - chunk.requested_at > self.max_observation_age_sec:
+                self._expired_chunks += 1
+                self.last_error = "Dropped expired policy chunk; waiting for fresh inference"
+                self._current_chunk = None
+                continue
+            if chunk.last_action is not None and elapsed_index < chunk.consumed:
+                # Keep a slower policy target active across 15 Hz servo ticks.
+                repeat_action = chunk.last_action
+                break
+            if not chunk.actions:
+                self._current_chunk = None
+                continue
+            skipped = chunk.discard_elapsed(elapsed_index=elapsed_index)
+            self._skipped_actions += skipped
+            if chunk.actions:
+                break
+            self._expired_chunks += 1
+            self.last_error = "Dropped expired policy chunk; waiting for fresh inference"
+            self._current_chunk = None
+
+        buffered = len(self._current_chunk.actions) if self._current_chunk is not None else 0
+        # Slower playback can hit the fixed observation-age limit before the
+        # chunk empties. Prefetch early enough without relaxing the limit.
+        nearing_age_limit = bool(
+            self._current_chunk is not None
+            and now - self._current_chunk.requested_at
+            >= max(0.0, self.max_observation_age_sec - self.refill_actions / CONTROL_HZ)
+        )
+        if not self._pending and self._next_chunk is None and (
+            buffered <= self.refill_actions or nearing_age_limit
+        ):
+            self._put_latest(self._request_queue, (self._generation, now, self._tick, frame))
             self._pending = True
 
-        if not self._current_chunk:
+        if self._current_chunk is None:
             return None
-        action = self._current_chunk.popleft()
+        action = repeat_action if repeat_action is not None else self._current_chunk.pop()
         self._last_prediction = action
         self._last_prediction_at = time.monotonic()
         return list(action)
@@ -322,11 +422,29 @@ class SmolVLAPolicyRuntime:
     def clamp_preview(self, action: list[float]) -> list[float]:
         if self._preview_safety is None:
             raise RuntimeError("Preview safety is not initialized")
-        target = self.rate_limit_gripper(action)
+        target = self.limit_joint_action(self.rate_limit_gripper(action))
         self._preview_safety.note_action(target)
         applied = self._preview_safety.step_toward(target)
         self._last_applied = list(applied)
         return list(applied)
+
+    def limit_joint_action(
+        self, action: list[float], previous: list[float] | None = None
+    ) -> list[float]:
+        """Apply an additional reduction-only per-tick limit to joint targets."""
+        if self._preview_safety is None:
+            raise RuntimeError("Preview safety is not initialized")
+        # Validate before limiting, so an invalid model target cannot be hidden
+        # by a small step. The robot's own safety checks still run afterwards.
+        target = self._preview_safety.validate_target(action)
+        anchor = previous if previous is not None else self._last_applied
+        if anchor is None or len(anchor) != 7:
+            raise RuntimeError("No previous safe joint command is available")
+        max_step = self._max_joint_step_deg * self.joint_speed
+        for index in range(6):
+            delta = target[index] - float(anchor[index])
+            target[index] = float(anchor[index]) + max(-max_step, min(max_step, delta))
+        return target
 
     @property
     def hold_action(self) -> list[float] | None:
@@ -353,7 +471,11 @@ class SmolVLAPolicyRuntime:
             "task": self.task,
             "device": self.device,
             "chunk_actions": self.chunk_actions,
-            "actions_buffered": len(self._current_chunk),
+            "policy_speed": self.policy_speed,
+            "joint_speed": self.joint_speed,
+            "actions_buffered": len(self._current_chunk.actions) if self._current_chunk is not None else 0,
+            "actions_skipped": self._skipped_actions,
+            "chunks_expired": self._expired_chunks,
             "inference_pending": self._pending,
             "last_prediction": self._last_prediction,
             "last_applied": self._last_applied,
@@ -392,7 +514,7 @@ class SmolVLAPolicyRuntime:
                 continue
             if item is None:
                 return
-            generation, requested_at, frame = item
+            generation, requested_at, requested_tick, frame = item
             if generation != self._generation or not self.active:
                 continue
             try:
@@ -413,9 +535,9 @@ class SmolVLAPolicyRuntime:
                             raise ValueError("Policy returned a non-finite action")
                         actions.append(values)
                     self.policy.drop_queued_actions()
-                result = (generation, requested_at, time.monotonic(), actions, None)
+                result = (generation, requested_at, requested_tick, time.monotonic(), actions, None)
             except BaseException as exc:
-                result = (generation, requested_at, time.monotonic(), [], exc)
+                result = (generation, requested_at, requested_tick, time.monotonic(), [], exc)
             while not self._stop_event.is_set():
                 try:
                     self._result_queue.put(result, timeout=0.1)

@@ -11,6 +11,7 @@ import importlib.util
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -107,6 +108,7 @@ def create_app(
 
     def vla_status() -> dict[str, Any]:
         controller = app.state.vla_controller
+        controller_status = controller.status() if controller is not None else {}
         return {
             "available": lerobot_available(),
             "loading": app.state.vla_loading,
@@ -126,7 +128,11 @@ def create_app(
             "checkpoint": controller.checkpoint if controller is not None else None,
             "task": controller.task if controller is not None else None,
             "device": controller.device if controller is not None else None,
-            "actions_buffered": controller.status()["actions_buffered"] if controller is not None else 0,
+            "policy_speed": controller_status.get("policy_speed", 1.0),
+            "joint_speed": controller_status.get("joint_speed", 1.0),
+            "actions_buffered": controller_status.get("actions_buffered", 0),
+            "actions_skipped": controller_status.get("actions_skipped", 0),
+            "chunks_expired": controller_status.get("chunks_expired", 0),
             "last_prediction": app.state.vla_last_prediction,
             "last_applied": app.state.vla_last_applied,
             "error": app.state.vla_error or (controller.last_error if controller is not None else None),
@@ -338,6 +344,18 @@ def create_app(
         mode = payload.get("mode", "dry-run")
         if mode not in ("dry-run", "live"):
             raise HTTPException(status_code=400, detail="mode must be 'dry-run' or 'live'")
+        speeds = {}
+        for name in ("policy_speed", "joint_speed"):
+            value = payload.get(name, 1.0)
+            try:
+                if isinstance(value, bool):
+                    raise ValueError("boolean is not a speed")
+                value = float(value)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise HTTPException(status_code=400, detail=f"{name} must be a number in 0.25..1.0") from exc
+            if not math.isfinite(value) or not 0.25 <= value <= 1.0:
+                raise HTTPException(status_code=400, detail=f"{name} must be a number in 0.25..1.0")
+            speeds[name] = value
         if mode == "live":
             if payload.get("confirm_safety") is not True:
                 raise HTTPException(status_code=400, detail="Confirm the workcell and physical E-stop check")
@@ -356,6 +374,8 @@ def create_app(
                 initial_state,
                 max_joint_step_deg=driver.safety.max_joint_step_deg,
                 watchdog_sec=driver.safety.watchdog_sec,
+                policy_speed=speeds["policy_speed"],
+                joint_speed=speeds["joint_speed"],
             )
             if mode == "live":
                 await run_in_threadpool(driver.start_streaming, "joint")
@@ -812,6 +832,9 @@ def create_app(
                             raise SafetyError("VLA has no safe hold target")
                         if app.state.vla_live:
                             submitted = controller.rate_limit_gripper(target)
+                            submitted = controller.limit_joint_action(
+                                submitted, driver.safety.commanded_action
+                            )
                             applied = await run_in_threadpool(driver.send_action, submitted)
                         else:
                             applied = await run_in_threadpool(controller.clamp_preview, target)

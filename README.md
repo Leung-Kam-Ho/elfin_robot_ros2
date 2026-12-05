@@ -224,6 +224,12 @@ Start with **Start dry-run**: it shows predicted, clamped, and measured vectors
 without starting ServoJ. The camera panels are live and use the same frames
 provided to inference. VLA inference runs on a worker; robot actions remain
 15 Hz, per-tick clamped, with a 5 mm / 0.5 s gripper retarget limit.
+Prefetched chunks are aligned to the observation tick and elapsed time; actions
+that are already in the past are skipped instead of being replayed at a chunk
+handoff. The status shows skipped actions and expired chunks. If inference takes
+longer than the selected chunk horizon, the app holds while requesting a new
+chunk; choose a sufficiently long chunk and investigate inference latency.
+Timing alignment does not guarantee smooth motion or task success.
 
 For physical motion, stop MoveIt/other controller clients, keep an operator at
 the robot with the E-stop reachable, then restart the web server with **both**

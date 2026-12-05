@@ -248,6 +248,13 @@
             <select id="vla-device"><option value="cuda">CUDA</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option><option value="auto">Auto</option></select>
           </label>
           <label>Actions per chunk <input id="vla-chunk-actions" type="number" min="1" max="50" value="16"></label>
+          <label>VLA playback speed
+            <select id="vla-policy-speed"><option value="0.25">25%</option><option value="0.5" selected>50%</option><option value="0.75">75%</option><option value="1">100%</option></select>
+          </label>
+          <label>Joint step limit
+            <select id="vla-joint-speed"><option value="0.25">25%</option><option value="0.5" selected>50%</option><option value="0.75">75%</option><option value="1">100%</option></select>
+          </label>
+          <p class="fineprint">The servo and camera remain at 15 Hz. Speed settings apply when the policy starts; stop it to change them. The joint limit does not slow the gripper.</p>
           <div class="record-buttons">
             <button id="vla-load">Load selected checkpoint</button>
             <button id="vla-dry-run" class="reset" disabled>Start dry-run</button>
@@ -480,12 +487,14 @@
       document.getElementById('vla-task').disabled = vlaActive || vlaLoading;
       document.getElementById('vla-device').disabled = vlaActive || vlaLoading;
       document.getElementById('vla-chunk-actions').disabled = vlaActive || vlaLoading;
+      document.getElementById('vla-policy-speed').disabled = vlaActive || vlaLoading;
+      document.getElementById('vla-joint-speed').disabled = vlaActive || vlaLoading;
       document.getElementById('vla-dataset-root').disabled = vlaActive || vlaLoading;
       document.getElementById('vla-dataset-repo-id').disabled = vlaActive || vlaLoading;
       const text = policy.error
         ? `VLA error: ${policy.error}`
         : (vlaLoading ? 'Loading checkpoint and processors…'
-          : (vlaActive ? `VLA ${vlaLive ? 'LIVE' : 'DRY RUN'} · ${policy.job_name || ''} · ${policy.device || ''} · ${policy.actions_buffered || 0} actions queued`
+          : (vlaActive ? `VLA ${vlaLive ? 'LIVE' : 'DRY RUN'} · ${policy.job_name || ''} · ${policy.device || ''} · playback ${Math.round((policy.policy_speed ?? 1) * 100)}% · joint limit ${Math.round((policy.joint_speed ?? 1) * 100)}% · ${policy.actions_buffered || 0} queued · ${policy.actions_skipped || 0} elapsed actions skipped · ${policy.chunks_expired || 0} chunks expired`
             : (vlaLoaded ? `Loaded ${policy.job_name || 'checkpoint'} · ${policy.device || ''} · task: ${policy.task || ''}${blockedReason ? ` · ${blockedReason}` : ''}`
               : (policy.available ? 'Select a trained SmolVLA job, then load it.' : 'Start this web app in the LeRobot environment to load SmolVLA.'))));
       document.getElementById('vla-status').textContent = text;
@@ -621,7 +630,11 @@
     };
     document.getElementById('vla-dry-run').onclick = async () => {
       try {
-        const result = await request('/api/policy/start', {mode:'dry-run'});
+        const result = await request('/api/policy/start', {
+          mode:'dry-run',
+          policy_speed:Number(document.getElementById('vla-policy-speed').value),
+          joint_speed:Number(document.getElementById('vla-joint-speed').value),
+        });
         updateVlaControls(result);
         msg('VLA dry-run active: predictions are logged/displayed; no arm actions are sent.');
       } catch (e) { msg(`Could not start VLA dry-run: ${e.message}`); }
@@ -634,7 +647,11 @@
         msg('Confirm the gripper work area is clear before live VLA motion.'); return;
       }
       try {
-        const result = await request('/api/policy/start', {mode:'live', confirm_safety:true, confirm_gripper:true});
+        const result = await request('/api/policy/start', {
+          mode:'live', confirm_safety:true, confirm_gripper:true,
+          policy_speed:Number(document.getElementById('vla-policy-speed').value),
+          joint_speed:Number(document.getElementById('vla-joint-speed').value),
+        });
         updateVlaControls(result);
         msg('VLA LIVE enabled. The model drives the 15 Hz ServoJ stream; press Space or SOFTWARE STOP to abort.');
       } catch (e) { msg(`Could not enable VLA live mode: ${e.message}`); }
