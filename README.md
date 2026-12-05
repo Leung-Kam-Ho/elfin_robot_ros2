@@ -224,6 +224,14 @@ Start with **Start dry-run**: it shows predicted, clamped, and measured vectors
 without starting ServoJ. The camera panels are live and use the same frames
 provided to inference. VLA inference runs on a worker; robot actions remain
 15 Hz, per-tick clamped, with a 5 mm / 0.5 s gripper retarget limit.
+Before starting, select **VLA playback speed** and **Joint step limit** (25%,
+50%, 75%, or 100%; the UI defaults to 50% for each). Playback speed stretches
+the policy action timeline and generally reduces replanning frequency; the joint
+setting reduces the existing per-tick arm step cap, never increases it. Both
+dry-run and live use the selected settings. Stop the policy to change them.
+The servo/watchdog and cameras remain at 15 Hz; joint speed does **not** change
+physical gripper speed. Slower motion may reduce wrist-camera blur but does not
+guarantee smooth motion or task success.
 Prefetched chunks are aligned to the observation tick and elapsed time; actions
 that are already in the past are skipped instead of being replayed at a chunk
 handoff. The status shows skipped actions and expired chunks. If inference takes

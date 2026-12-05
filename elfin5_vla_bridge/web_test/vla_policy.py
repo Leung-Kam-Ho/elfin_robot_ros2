@@ -356,6 +356,16 @@ class SmolVLAPolicyRuntime:
         # Drop all steps that have already elapsed before applying it, including
         # steps lost to inference latency, camera outages or slow TCP calls.
         repeat_action = None
+        if (
+            self._current_chunk is not None
+            and self._next_chunk is not None
+            and now - self._current_chunk.requested_at
+            >= self.max_observation_age_sec - 1.0 / CONTROL_HZ
+        ):
+            # At reduced playback speeds a chunk can reach its fixed age limit
+            # before its actions are exhausted. Switch to the fresh prefetched
+            # observation rather than extending or repeatedly expiring it.
+            self._current_chunk, self._next_chunk = self._next_chunk, None
         while True:
             if self._current_chunk is None:
                 self._current_chunk, self._next_chunk = self._next_chunk, None

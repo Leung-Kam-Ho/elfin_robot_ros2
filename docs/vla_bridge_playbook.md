@@ -397,6 +397,17 @@ robot safety layer validates 0..140 mm but does not joint-step-clamp the gripper
 Do not remove or weaken these protections to compensate for a poorly trained
 policy.
 
+Before starting dry-run or live mode, the UI offers separate **VLA playback
+speed** and **Joint step limit** settings (25%, 50%, 75%, 100%; UI default 50%
+each). Playback speed stretches the policy action timeline and generally
+reduces replanning frequency. The joint setting scales the existing per-tick
+joint-step cap down only; the original robot safety checks still run. The
+WebSocket/servo loop and cameras remain at 15 Hz, and the 0.1-second watchdog
+and two-second observation-age limit are not relaxed. Stop the run to change
+settings. The joint setting does not reduce gripper speed or alter its existing
+deadband/interval. Slower motion may reduce camera blur, but is not a guarantee
+of smoothness, stability, or task success.
+
 ### Lesson learned: align asynchronous action chunks to their observation
 
 When multiple trained policies shook instead of completing the task, an offline
@@ -417,7 +428,10 @@ the sole cause.
 
 The runtime now tags each chunk with its request tick and monotonic request time.
 At handoff and subsequent dispatch, it skips actions whose expected control
-ticks have already elapsed, accounting for both tick count and wall-clock delay.
+ticks have already elapsed, accounting for tick count, wall-clock delay, and
+the selected playback speed. Reduced-speed playback repeats a target while the
+15 Hz servo loop continues; it can prefetch and switch early to stay within the
+unchanged observation-age limit.
 Fully elapsed or stale chunks are discarded; the controller holds while fresh
 inference is requested. The UI shows **elapsed actions skipped** and **chunks
 expired**. Skips are normal during prefetch: with the default six-action

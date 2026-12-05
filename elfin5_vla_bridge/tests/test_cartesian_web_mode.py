@@ -2,10 +2,13 @@ import logging
 import time
 
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 
 from elfin5_vla_bridge.robot.elfin5_robot import Elfin5Robot
+from elfin5_vla_bridge.robot.safety import SafetyController
 from elfin5_vla_bridge.web_test.server import create_app
+from elfin5_vla_bridge.web_test.vla_policy import SmolVLAPolicyRuntime
 
 
 class FakeTransport:
@@ -132,6 +135,7 @@ class FakeVlaController:
         self.active = True
         self.mode = mode
         self.last = list(initial_state)
+        self.start_options = _kwargs
 
     def next_action(self, _observation, _camera_status):
         return [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 5.0]
@@ -377,6 +381,73 @@ def test_web_policy_live_routes_actions_through_safety_limited_servoj():
         assert robot.streaming is False
 
 
+@pytest.mark.parametrize("name,value", [
+    ("joint_speed", 1.01), ("joint_speed", 0), ("policy_speed", "nan"),
+    ("policy_speed", True), ("policy_speed", None),
+])
+def test_web_policy_rejects_invalid_speed_options(name, value):
+    robot = Elfin5Robot(transport=FakeTransport(), camera=FakeCamera())
+    with TestClient(create_app(robot)) as client:
+        assert client.post("/api/connect").status_code == 200
+        client.app.state.vla_controller = FakeVlaController()
+        with client.websocket_connect("/ws") as socket:
+            assert socket.receive_json()["type"] == "status"
+            response = client.post("/api/policy/start", json={"mode": "dry-run", name: value})
+            assert response.status_code == 400
+            assert robot.streaming is False
+
+
+def test_web_policy_applies_selected_speeds_to_dry_run():
+    robot = Elfin5Robot(transport=FakeTransport(), camera=FakeCamera())
+    with TestClient(create_app(robot)) as client:
+        assert client.post("/api/connect").status_code == 200
+        controller = FakeVlaController()
+        client.app.state.vla_controller = controller
+        with client.websocket_connect("/ws") as socket:
+            assert socket.receive_json()["type"] == "status"
+            response = client.post(
+                "/api/policy/start",
+                json={"mode": "dry-run", "policy_speed": 0.5, "joint_speed": 0.25},
+            )
+            assert response.status_code == 200
+            assert controller.start_options["policy_speed"] == 0.5
+            assert controller.start_options["joint_speed"] == 0.25
+            assert client.post("/api/policy/stop").status_code == 200
+
+
+def test_web_policy_live_routes_reduced_joint_step_through_robot():
+    transport = FakeTransport()
+    robot = Elfin5Robot(
+        transport=transport, camera=FakeCamera(), motion_allowed=True, gripper_allowed=True,
+    )
+    limiter = SmolVLAPolicyRuntime()
+    limiter._preview_safety = SafetyController()
+    limiter._max_joint_step_deg = robot.safety.max_joint_step_deg
+    limiter.joint_speed = 0.25
+    controller = FakeVlaController()
+    controller.limit_joint_action = limiter.limit_joint_action
+    controller.next_action = lambda _obs, _cameras: [10.0] * 6 + [0.0]
+    with TestClient(create_app(robot)) as client:
+        assert client.post("/api/connect").status_code == 200
+        client.app.state.vla_controller = controller
+        with client.websocket_connect("/ws") as socket:
+            assert socket.receive_json()["type"] == "status"
+            response = client.post("/api/policy/start", json={
+                "mode": "live", "confirm_safety": True, "confirm_gripper": True,
+                "policy_speed": 0.5, "joint_speed": 0.25,
+            })
+            assert response.status_code == 200
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and len(
+                [event for event in transport.events if event[0] == "joint"]
+            ) < 2:
+                time.sleep(0.01)
+            joints = [event[1] for event in transport.events if event[0] == "joint"]
+            assert len(joints) >= 2
+            assert joints[1] == pytest.approx([robot.safety.max_joint_step_deg * 0.25] * 6)
+            assert client.post("/api/policy/stop").status_code == 200
+
+
 def test_websocket_disconnect_logs_automatic_recording_stop(caplog):
     robot = Elfin5Robot(
         transport=FakeTransport(),
@@ -399,14 +470,16 @@ def test_websocket_disconnect_logs_automatic_recording_stop(caplog):
                 while time.monotonic() < deadline and not recorder.samples:
                     message = socket.receive_json()
                     assert message["type"] == "telemetry"
-
-            deadline = time.monotonic() + 2.0
-            while time.monotonic() < deadline and (
-                client.app.state.websocket_active or recorder.recording
-            ):
-                time.sleep(0.01)
-            assert client.app.state.websocket_active is False
-            assert recorder.recording is False
+                # Let the handler finish before the TestClient's context manager
+                # cancels its own task; otherwise cleanup races with teardown.
+                socket.close()
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and (
+                    client.app.state.websocket_active or recorder.recording
+                ):
+                    time.sleep(0.01)
+                assert client.app.state.websocket_active is False
+                assert recorder.recording is False
 
     assert "Web recording auto-stopped because control WebSocket ended" in caplog.text
     assert "client disconnected" in caplog.text

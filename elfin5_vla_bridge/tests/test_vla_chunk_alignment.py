@@ -111,3 +111,86 @@ def test_camera_outage_does_not_replay_old_chunk_actions(runtime):
     assert tick(controller, clock) is None
     controller._cameras_fresh = lambda _observation, _status: True
     assert tick(controller, clock) == action(3)
+
+
+def test_half_speed_repeats_each_policy_target_at_15hz(runtime):
+    controller, clock = runtime
+    controller.start_run(
+        "dry-run", [0.0] * 7, max_joint_step_deg=1.0, watchdog_sec=0.1,
+        policy_speed=0.5, joint_speed=0.25,
+    )
+    controller._current_chunk = _ActionChunk(clock.now, 1, deque(map(action, range(16))))
+    assert [tick(controller, clock)[0] for _ in range(8)] == [0, 0, 1, 1, 2, 2, 3, 3]
+    assert controller.status()["policy_speed"] == 0.5
+    assert controller.status()["joint_speed"] == 0.25
+
+
+def test_half_speed_prefetched_chunk_skips_six_policy_steps(runtime):
+    controller, clock = runtime
+    # Isolate action-index alignment from the separate two-second age limit.
+    controller.max_observation_age_sec = 10.0
+    controller.start_run(
+        "dry-run", [0.0] * 7, max_joint_step_deg=1.0, watchdog_sec=0.1,
+        policy_speed=0.5,
+    )
+    controller._current_chunk = _ActionChunk(clock.now, 1, deque(map(action, range(16))))
+    assert [tick(controller, clock)[0] for _ in range(20)] == [value for value in range(10) for _ in range(2)]
+    assert tick(controller, clock) == action(10)
+    generation, requested_at, requested_tick, _frame = controller._request_queue.get_nowait()
+    controller._result_queue.put((
+        generation, requested_at, requested_tick, clock.now,
+        list(map(action, range(1000, 1016))), None,
+    ))
+    assert [tick(controller, clock)[0] for _ in range(11)] == [10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15]
+    assert tick(controller, clock) == action(1006)
+    assert tick(controller, clock) == action(1007)
+
+
+def test_slow_playback_prefetches_before_fixed_freshness_limit(runtime):
+    controller, clock = runtime
+    controller.start_run(
+        "dry-run", [0.0] * 7, max_joint_step_deg=1.0, watchdog_sec=0.1,
+        policy_speed=0.25,
+    )
+    controller._current_chunk = _ActionChunk(clock.now, 1, deque(map(action, range(16))))
+    for _ in range(26):
+        assert tick(controller, clock) is not None
+    generation, requested_at, requested_tick, _frame = controller._request_queue.get_nowait()
+    assert 1.5 <= requested_at - 100.0 < controller.max_observation_age_sec
+    controller._result_queue.put((
+        generation, requested_at, requested_tick, clock.now,
+        list(map(action, range(1000, 1016))), None,
+    ))
+    selected = [tick(controller, clock)[0] for _ in range(12)]
+    assert any(value >= 1000 for value in selected)
+    assert controller.max_observation_age_sec == 2.0
+    assert controller.status()["chunks_expired"] == 0
+
+
+def test_reduced_joint_speed_applies_to_preview_and_live_target(runtime):
+    controller, _clock = runtime
+    controller.start_run(
+        "dry-run", [0.0] * 7, max_joint_step_deg=1.0, watchdog_sec=0.1,
+        joint_speed=0.25,
+    )
+    target = [10.0, -10.0, 10.0, -10.0, 10.0, -10.0, 10.0]
+    expected = [0.25, -0.25, 0.25, -0.25, 0.25, -0.25, 10.0]
+    assert controller.limit_joint_action(target, [0.0] * 7) == expected
+    assert controller.clamp_preview(target) == expected
+    assert controller.clamp_preview(target) == [0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 10.0]
+
+
+@pytest.mark.parametrize("speed", [0, 0.24, 1.01, float("nan"), True])
+def test_speed_must_not_exceed_original_safety_limits(runtime, speed):
+    controller, _clock = runtime
+    with pytest.raises(ValueError, match="0.25..1.0"):
+        controller.start_run(
+            "dry-run", [0.0] * 7, max_joint_step_deg=1.0, watchdog_sec=0.1,
+            joint_speed=speed,
+        )
+
+
+def test_joint_speed_limit_does_not_mask_invalid_targets(runtime):
+    controller, _clock = runtime
+    with pytest.raises(ValueError, match="outside"):
+        controller.limit_joint_action([181.0, 0, 0, 0, 0, 0, 0])
