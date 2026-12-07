@@ -23,11 +23,13 @@ ROS 2 Foxy (Docker), HansRobot TCP control, Gazebo simulation, and LeRobot / Smo
   - [3.2 Host CLI (`elfin`) & Joint-State HTTP API](#32-host-cli-elfin--joint-state-http-api)
   - [3.3 Enabling Motion, Arm Speed & Robotiq Gripper](#33-enabling-motion-arm-speed--robotiq-gripper)
   - [3.4 Terminal UI (`elfin5_robot_tui`)](#34-terminal-ui-elfin5_robot_tui)
+  - [3.5 Direct ROS 2 CLI Control (Actions, Topics & Services)](#35-direct-ros-2-cli-control-actions-topics--services)
 - [4. Gazebo Simulation (Off-Site Testing Without the Robot)](#4-gazebo-simulation-off-site-testing-without-the-robot)
   - [4.1 Start & Verify Gazebo Sim](#41-start--verify-gazebo-sim)
   - [4.2 Mode 1 — Replay Recorded Episodes in Gazebo](#42-mode-1--replay-recorded-episodes-in-gazebo)
   - [4.3 Mode 2 — Hybrid Eval & Web UI (Real Recorded Video + Gazebo Arm)](#43-mode-2--hybrid-eval--web-ui-real-recorded-video--gazebo-arm)
   - [4.4 Mode 3 — Closed-Loop Gazebo Cameras + Web UI](#44-mode-3--closed-loop-gazebo-cameras--web-ui)
+  - [4.5 Direct ROS 2 Topic Control (Gazebo Sim)](#45-direct-ros-2-topic-control-gazebo-sim)
 - [5. Robot Control: VLA Web UI & Keyboard Teleop (15 Hz Direct TCP)](#5-robot-control-vla-web-ui--keyboard-teleop-15-hz-direct-tcp)
   - [5.1 Web UI Modes (`ServoJ`, `ServoP`, Gripper-Only)](#51-web-ui-modes-servoj-servop-gripper-only)
   - [5.2 Action, Unit & Safety Contract](#52-action-unit--safety-contract)
@@ -231,6 +233,53 @@ ros2 run elfin_tcp_driver elfin5_robot_tui --ros-args \
 | `s` | Cancel active arm goal |
 | `q` | Quit TUI |
 
+### 3.5 Direct ROS 2 CLI Control (Actions, Topics & Services)
+
+In the hardware Docker stack, `elfin_tcp_adapter` exposes arm motion as a ROS 2 **Action** (not a topic), joint feedback as a **Topic**, and speed/gripper commands as **Services**:
+
+| Interface | Kind | Type | Notes |
+| --- | --- | --- | --- |
+| `/joint_states` | Topic (pub) | `sensor_msgs/msg/JointState` | Live joint angles in **radians** (`elfin_joint1`..`elfin_joint6`) |
+| `/elfin_arm_controller/follow_joint_trajectory` | Action | `control_msgs/action/FollowJointTrajectory` | Moves arm via `MoveJ`/`MoveBJ`; requires `ELFIN_TCP_ALLOW_MOTION=true` |
+| `/elfin_arm/set_speed` | Service | `elfin_robot_msgs/srv/SetFloat64` | Speed override `1–100%` (see Section 3.3) |
+| `/elfin_gripper/move` | Service | `elfin_robot_msgs/srv/SetRobotiq` | Robotiq position `0–140 mm` (see Section 3.3) |
+| `/elfin_gripper/reset` | Service | `std_srvs/srv/Trigger` | Reset Robotiq gripper (see Section 3.3) |
+
+Open a shell inside the running hardware container (or use a terminal inside the noVNC desktop):
+
+```sh
+docker compose exec elfin5 bash
+source /opt/ros/foxy/setup.bash
+source /app/install/setup.bash
+```
+
+**Read current joint positions (radians):**
+
+```sh
+ros2 topic echo /joint_states --once
+```
+
+**Move the arm via the `FollowJointTrajectory` action** *(verify the target pose is collision-free and servos are enabled on the teach pendant; positions are in **radians** and all six joint names are required)*:
+
+```sh
+ros2 action send_goal --feedback \
+  /elfin_arm_controller/follow_joint_trajectory \
+  control_msgs/action/FollowJointTrajectory \
+  "{
+    trajectory: {
+      joint_names: ['elfin_joint1', 'elfin_joint2', 'elfin_joint3', 'elfin_joint4', 'elfin_joint5', 'elfin_joint6'],
+      points: [
+        {
+          positions: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+          time_from_start: {sec: 2, nanosec: 0}
+        }
+      ]
+    }
+  }"
+```
+
+> **Note:** Topics documented in [docs/API_description_english.md](docs/API_description_english.md) (such as `/joint_goal`, `/cart_goal`, and `/elfin_arm_controller/joint_trajectory`) belong to the legacy EtherCAT / `elfin_basic_api` stack, not `elfin_tcp_adapter`. For direct topic-based arm control in simulation, see [Section 4.5](#45-direct-ros-2-topic-control-gazebo-sim).
+
 ---
 
 ## 4. Gazebo Simulation (Off-Site Testing Without the Robot)
@@ -359,6 +408,46 @@ PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
   --mode closed-loop \
   --episode 0 \
   --max-frames 90
+```
+
+### 4.5 Direct ROS 2 Topic Control (Gazebo Sim)
+
+Unlike the hardware TCP adapter, the Gazebo VLA simulation runs `position_controllers/JointGroupPositionController`, so you can move both the arm and gripper directly by publishing to ROS 2 topics.
+
+Open a shell inside the running simulation container:
+
+```sh
+docker compose -f compose.sim.yaml exec elfin5-sim bash
+source /opt/ros/foxy/setup.bash
+```
+
+**Read current joint state and inspect available topics:**
+
+```sh
+ros2 topic echo /joint_states --once
+ros2 topic list
+```
+
+**Move the simulated arm via topic** *(6 joint targets in **radians** for `elfin_joint1`..`elfin_joint6`)*:
+
+```sh
+ros2 topic pub --once /elfin_arm_position_controller/commands \
+  std_msgs/msg/Float64MultiArray \
+  "{data: [1.29, -0.59, -2.26, 0.0, -1.48, -0.29]}"
+```
+
+**Move the simulated gripper via topic** *(2 finger positions in **meters**: `0.0` = closed `0 mm`, `0.07` = fully open `140 mm`, i.e. `opening_mm / 2000`)*:
+
+```sh
+# Open gripper to ~100 mm (0.05 m per finger)
+ros2 topic pub --once /elfin_gripper_position_controller/commands \
+  std_msgs/msg/Float64MultiArray \
+  "{data: [0.05, 0.05]}"
+
+# Close gripper (0 mm)
+ros2 topic pub --once /elfin_gripper_position_controller/commands \
+  std_msgs/msg/Float64MultiArray \
+  "{data: [0.0, 0.0]}"
 ```
 
 ---
