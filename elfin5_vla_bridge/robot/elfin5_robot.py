@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import os
+import socket
 import threading
+import time
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
 from dotenv import load_dotenv
+
+LOGGER = logging.getLogger("uvicorn.error")
 
 from .camera_stub import CameraStub
 from .gripper_stub import GripperStub
@@ -144,6 +149,9 @@ class Elfin5Robot:
         self._target_action: list[float] | None = None
         self._last_cartesian_action: list[float] | None = None
         self._target_cartesian_action: list[float] | None = None
+        self.gripper_retry_cooldown_sec: float = 1.0
+        self._gripper_retry_after: float = 0.0
+        self._last_gripper_tx_at: float = 0.0
         self._motion_lock = threading.RLock()
 
     def connect(self, calibrate: bool = False) -> dict[str, Any]:
@@ -338,10 +346,22 @@ class Elfin5Robot:
                 limited = self.safety.step_toward(self._target_action)
                 try:
                     self.transport.push_servo_j(limited[:6])
-                    self.gripper.send_position_mm(limited[6])
-                except Exception:
+                except Exception as exc:
+                    if self._can_recover_servo_1036(exc):
+                        LOGGER.warning(
+                            "PushServoJ returned 1036 after recent gripper command; "
+                            "restarting ServoJ from measured pose"
+                        )
+                        try:
+                            self._restart_servo_from_measured()
+                        except Exception:
+                            self.stop(latch=True)
+                            raise
+                        assert self._last_action is not None
+                        return list(self._last_action)
                     self.stop(latch=True)
                     raise
+                self._dispatch_gripper_in_stream(limited[6])
                 self._last_action = limited
                 return list(limited)
             if self.stream_mode == "cartesian":
@@ -350,13 +370,86 @@ class Elfin5Robot:
                 limited = self.safety.step_cartesian_toward(self._target_cartesian_action)
                 try:
                     self.transport.push_servo_p(limited[:6])
-                    self.gripper.send_position_mm(limited[6])
-                except Exception:
+                except Exception as exc:
+                    if self._can_recover_servo_1036(exc):
+                        LOGGER.warning(
+                            "PushServoP returned 1036 after recent gripper command; "
+                            "restarting ServoP from measured pose"
+                        )
+                        try:
+                            self._restart_servo_from_measured()
+                        except Exception:
+                            self.stop(latch=True)
+                            raise
+                        assert self._last_cartesian_action is not None
+                        return list(self._last_cartesian_action)
                     self.stop(latch=True)
                     raise
+                self._dispatch_gripper_in_stream(limited[6])
                 self._last_cartesian_action = limited
                 return list(limited)
             raise RuntimeError("No active stream mode")
+
+    @staticmethod
+    def _is_timeout_error(exc: BaseException) -> bool:
+        current: BaseException | None = exc
+        while current is not None:
+            if isinstance(current, (TimeoutError, socket.timeout)):
+                return True
+            if "timed out" in str(current).lower():
+                return True
+            current = current.__cause__ or current.__context__
+        return False
+
+    def _can_recover_servo_1036(self, exc: BaseException) -> bool:
+        if "1036" not in str(exc):
+            return False
+        if self._last_gripper_tx_at <= 0.0:
+            return False
+        return (time.monotonic() - self._last_gripper_tx_at) <= 2.0
+
+    def _restart_servo_from_measured(self) -> None:
+        """Re-enter Servo mode safely from live measured pose after gripper stall."""
+        self._last_gripper_tx_at = 0.0
+        deadline = time.monotonic() + 1.5
+        while True:
+            try:
+                if self.stream_mode == "joint":
+                    self._start_joint_stream()
+                elif self.stream_mode == "cartesian":
+                    self._start_cartesian_stream()
+                else:
+                    raise RuntimeError("No active stream mode")
+                return
+            except Exception as exc:
+                if "already moving" in str(exc).lower() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                    continue
+                raise
+
+    def _dispatch_gripper_in_stream(self, position_mm: float) -> None:
+        now = time.monotonic()
+        if now < self._gripper_retry_after:
+            return
+        if position_mm == self.gripper.get_target_mm():
+            return
+        self._last_gripper_tx_at = now
+        try:
+            self.gripper.send_position_mm(position_mm)
+        except Exception as exc:
+            if self._is_timeout_error(exc):
+                self._gripper_retry_after = now + self.gripper_retry_cooldown_sec
+                LOGGER.warning(
+                    "Gripper command %.1f mm timed out during streaming; "
+                    "continuing arm stream and retrying in %.2fs: %s",
+                    position_mm,
+                    self.gripper_retry_cooldown_sec,
+                    exc,
+                )
+                return
+            self.stop(latch=True)
+            raise
+        self._gripper_retry_after = 0.0
 
     def send_action(self, action: Sequence[float]) -> list[float]:
         """Accept and immediately apply one absolute target `[j1..j6, gripper]`.
@@ -378,6 +471,8 @@ class Elfin5Robot:
                 finally:
                     self.streaming = False
                     self.stream_mode = None
+                    self._gripper_retry_after = 0.0
+                    self._last_gripper_tx_at = 0.0
 
     def reset_stop(self) -> None:
         if self.streaming:

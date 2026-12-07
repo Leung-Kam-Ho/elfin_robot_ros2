@@ -205,3 +205,162 @@ def test_cartesian_servo_mode_clamps_local_pose_and_keeps_mm_gripper():
     assert transport.events[-1] == ("cartesian", [501, 0, 500, 0, 0, 0])
     robot.stop()
     robot.disconnect()
+
+
+def test_gripper_timeout_during_streaming_retries_without_stopping_arm():
+    class FlakyGripperTransport(FakeTransport):
+        def __init__(self):
+            super().__init__()
+            self.attempts = 0
+
+        def send_gripper_position_mm(self, position_mm):
+            self.attempts += 1
+            if self.attempts == 1:
+                raise RuntimeError("SetRobotiq target 55.8 mm failed: TCP request failed: timed out")
+            super().send_gripper_position_mm(position_mm)
+
+    transport = FlakyGripperTransport()
+    robot = Elfin5Robot(
+        transport=transport,
+        camera=FakeCamera(),
+        motion_allowed=True,
+        gripper_allowed=True,
+    )
+    robot.gripper_retry_cooldown_sec = 0.05
+    robot.connect()
+    robot.start_streaming()
+    transport.events.clear()
+
+    # First attempt times out: arm keeps streaming and E-stop is NOT latched.
+    robot.send_action([0.5, 0, 0, 0, 0, 0, 55.8])
+    assert robot.streaming is True
+    assert robot.safety.estop_latched is False
+    assert transport.attempts == 1
+    assert robot.gripper.get_target_mm() == 0.0
+
+    # Within cooldown: arm continues without re-hammering the busy gripper.
+    robot.send_action([1.0, 0, 0, 0, 0, 0, 55.8])
+    assert transport.attempts == 1
+    assert robot.streaming is True
+
+    # After cooldown: gripper command retries automatically and succeeds.
+    import time
+    time.sleep(0.06)
+    robot.send_action([1.5, 0, 0, 0, 0, 0, 55.8])
+    assert transport.attempts == 2
+    assert robot.gripper.get_target_mm() == 55.8
+    assert robot.streaming is True
+
+    robot.stop(latch=False)
+    robot.disconnect()
+
+
+def test_non_timeout_gripper_error_still_latches_stop():
+    class FaultyGripperTransport(FakeTransport):
+        def send_gripper_position_mm(self, position_mm):
+            raise RuntimeError("Robot returned error 20018 for SetRobotiq")
+
+    transport = FaultyGripperTransport()
+    robot = Elfin5Robot(
+        transport=transport,
+        camera=FakeCamera(),
+        motion_allowed=True,
+        gripper_allowed=True,
+    )
+    robot.connect()
+    robot.start_streaming()
+    with pytest.raises(RuntimeError, match="20018"):
+        robot.send_action([0, 0, 0, 0, 0, 0, 55.8])
+    assert robot.streaming is False
+    assert robot.safety.estop_latched is True
+    robot.disconnect()
+
+
+def test_servo_1036_after_gripper_timeout_restarts_servo_from_measured():
+    class ServoDropOnGripperTimeoutTransport(FakeTransport):
+        def __init__(self):
+            super().__init__()
+            self.servo_active = False
+            self.gripper_attempts = 0
+            self.moving_checks_left = 0
+            self.start_count = 0
+
+        def start_servo(self, period_sec, lookahead_sec, mode="joint"):
+            if self.moving_checks_left > 0:
+                self.moving_checks_left -= 1
+                raise RuntimeError("Robot is already moving; refusing ServoJ start")
+            self.servo_active = True
+            self.start_count += 1
+            super().start_servo(period_sec, lookahead_sec, mode=mode)
+
+        def push_servo_j(self, positions_deg):
+            if not self.servo_active:
+                raise RuntimeError("PushServoJ failed: Robot returned error 1036 for PushServoJ")
+            super().push_servo_j(positions_deg)
+
+        def send_gripper_position_mm(self, position_mm):
+            self.gripper_attempts += 1
+            if self.gripper_attempts == 1:
+                # Simulate HansRobot exiting ServoJ mode after a SetRobotiq timeout.
+                self.servo_active = False
+                self.moving_checks_left = 1
+                raise RuntimeError("SetRobotiq target 30.0 mm failed: TCP request failed: timed out")
+            super().send_gripper_position_mm(position_mm)
+
+    transport = ServoDropOnGripperTimeoutTransport()
+    robot = Elfin5Robot(
+        transport=transport,
+        camera=FakeCamera(),
+        motion_allowed=True,
+        gripper_allowed=True,
+    )
+    robot.gripper_retry_cooldown_sec = 0.05
+    robot.connect()
+    robot.start_streaming()
+    assert transport.start_count == 1
+
+    # Tick 1: PushServoJ succeeds, SetRobotiq times out and drops ServoJ on controller.
+    robot.send_action([0.5, 0, 0, 0, 0, 0, 30.0])
+    assert robot.streaming is True
+    assert transport.servo_active is False
+
+    # Tick 2: PushServoJ hits 1036 -> robot waits for idle, restarts StartServo cleanly.
+    robot.send_action([1.0, 0, 0, 0, 0, 0, 30.0])
+    assert robot.streaming is True
+    assert robot.safety.estop_latched is False
+    assert transport.servo_active is True
+    assert transport.start_count == 2
+
+    # Tick 3 (after cooldown): normal PushServoJ + automatic gripper retry both succeed.
+    import time
+    time.sleep(0.06)
+    robot.send_action([1.0, 0, 0, 0, 0, 0, 30.0])
+    assert transport.gripper_attempts == 2
+    assert robot.gripper.get_target_mm() == 30.0
+    assert robot.streaming is True
+
+    robot.stop(latch=False)
+    robot.disconnect()
+
+
+def test_unrelated_servo_1036_still_latches_stop():
+    class Always1036Transport(FakeTransport):
+        def __init__(self):
+            super().__init__()
+            self.arm_pushes = 0
+
+        def push_servo_j(self, positions_deg):
+            self.arm_pushes += 1
+            if self.arm_pushes > 1:
+                raise RuntimeError("PushServoJ failed: Robot returned error 1036 for PushServoJ")
+            super().push_servo_j(positions_deg)
+
+    transport = Always1036Transport()
+    robot = Elfin5Robot(transport=transport, camera=FakeCamera(), motion_allowed=True)
+    robot.connect()
+    robot.start_streaming()
+    with pytest.raises(RuntimeError, match="1036"):
+        robot.send_action([0.5, 0, 0, 0, 0, 0, 0.0])
+    assert robot.streaming is False
+    assert robot.safety.estop_latched is True
+    robot.disconnect()

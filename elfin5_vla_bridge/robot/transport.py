@@ -185,7 +185,13 @@ class ElfinTcpTransport:
             raise RuntimeError("Transport is not connected")
         command = format_robotiq_command(position_mm, speed_mm_s, force)
         try:
-            self.client.request(command)
+            if isinstance(self.client, HansRobotTcpClient):
+                # Robotiq Modbus replies through the HansRobot controller can take
+                # ~0.5-0.8s, longer than the tight 250 ms ServoJ TCP timeout.
+                gripper_timeout = max(self.client.response_timeout, 1.0)
+                self.client.request(command, response_timeout=gripper_timeout)
+            else:
+                self.client.request(command)
         except ProtocolError as exc:
             raise ProtocolError(f"SetRobotiq target {float(position_mm):g} mm failed: {exc}") from exc
 
