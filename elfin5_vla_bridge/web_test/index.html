@@ -722,7 +722,7 @@
     const sliders = document.getElementById('sliders');
     let ws = null, connected = false, streaming = false, motionAllowed = false, socketReady = false, stopLatched = false;
     let gripperHardwareEnabled = false, gripperControlEnabled = false, gripperCommandActive = false;
-    let vlaActive = false, vlaLoaded = false, vlaLive = false, vlaLoading = false;
+    let vlaActive = false, vlaLoaded = false, vlaLive = false, vlaLoading = false, vlaStopping = false;
     let policyJobs = [];
     let gripperTargetPending = false;
     const inputs = [];
@@ -1158,19 +1158,26 @@
       msg('Manual sliders synced to latest measured pose.');
     };
     document.getElementById('vla-stop').onclick = async () => {
+      vlaStopping = true;
+      streaming = false;
       try {
         const result = await request('/api/policy/stop');
-        updateVlaControls(result);
         streaming = false;
+        updateVlaControls(result);
         syncSlidersToMeasured();
         await refreshStatus();
         msg('VLA policy stopped cleanly. Manual sliders synced to current pose.');
-      } catch (e) { msg(`Could not stop VLA policy: ${e.message}`); }
+      } catch (e) {
+        msg(`Could not stop VLA policy: ${e.message}`);
+      } finally {
+        vlaStopping = false;
+      }
     };
     document.getElementById('vla-unload').onclick = async () => {
       try {
         const result = await request('/api/policy/unload');
         updateVlaControls(result);
+        await refreshStatus();
         msg('VLA checkpoint unloaded.');
       } catch (e) { msg(`Could not unload VLA checkpoint: ${e.message}`); }
     };
@@ -1285,15 +1292,15 @@
             const label = camera.last_error ? `Unavailable: ${camera.last_error}` : (camera.frames ? `${camera.frames}f · ${camera.last_frame_age_sec}s` : 'Waiting…');
             document.getElementById(`status-${name}`).textContent = label;
           });
-          streaming = data.streaming;
           stopLatched = data.estop_latched;
+          updateVlaControls(data.vla_policy);
+          streaming = Boolean(data.streaming) && !vlaStopping;
           updateGripperControls({
             gripper: data.gripper,
             gripper_control_enabled: data.gripper_control_enabled,
             gripper_command_active: data.gripper_command_active,
           });
           updateRecordingControls(data.web_recording);
-          updateVlaControls(data.vla_policy);
           const motionPill = document.getElementById('motion');
           motionPill.textContent = data.estop_latched ? 'STOP LATCHED' : (streaming ? `Servo${controlMode === 'cartesian' ? 'P' : 'J'} ON` : (motionAllowed ? 'Motion armed' : 'Motion disabled'));
           motionPill.classList.toggle('is-alert', Boolean(data.estop_latched));
@@ -1333,7 +1340,7 @@
     }
     // Arm actions and gripper-only slider updates share the 15 Hz cadence.
     setInterval(() => {
-      if (ws && ws.readyState === WebSocket.OPEN && streaming && !vlaActive) {
+      if (ws && ws.readyState === WebSocket.OPEN && streaming && !vlaActive && !vlaStopping) {
         ws.send(JSON.stringify({type:'action', mode:controlMode, action:target}));
       } else {
         void sendPendingGripperTarget();

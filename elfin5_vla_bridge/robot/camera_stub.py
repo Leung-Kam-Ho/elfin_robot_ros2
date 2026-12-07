@@ -8,12 +8,14 @@ robot connection or joint streaming.
 
 from __future__ import annotations
 
+import fcntl
 import logging
 import os
+import struct
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Iterator, Optional, Tuple
 
 from elfin5_vla_bridge.rates import CAMERA_FPS, CAMERA_HEIGHT, CAMERA_WIDTH
 
@@ -22,15 +24,136 @@ os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
 import cv2
 
 
-LOGGER = logging.getLogger(__name__)
+LOGGER = logging.getLogger("uvicorn.error")
 CAMERA_NAMES = ("top", "wrist")
 TARGET_FPS = CAMERA_FPS
 DEFAULT_WIDTH = CAMERA_WIDTH
 DEFAULT_HEIGHT = CAMERA_HEIGHT
-DEFAULT_JPEG_QUALITY = 80
+DEFAULT_JPEG_QUALITY = 85
 RESTART_DELAY_SEC = 2.0
 READ_RETRY_DELAY_SEC = 0.05
 MAX_READ_FAILURES = 10
+
+_VIDIOC_ENUM_FMT = 0xC0405602
+_VIDIOC_ENUM_FRAMESIZES = 0xC02C564A
+_VIDIOC_ENUM_FRAMEINTERVALS = 0xC034564B
+_V4L2_BUF_TYPE_VIDEO_CAPTURE = 1
+
+
+def _resolve_v4l2_path(device: str) -> Optional[str]:
+    """Return a local /dev/video* path for V4L2 enumeration, or None for URLs."""
+    text = str(device).strip()
+    if text.isdigit():
+        return f"/dev/video{text}"
+    if text.startswith("/dev/video"):
+        return text
+    return None
+
+
+def _select_best_v4l2_mode(
+    device: str,
+    *,
+    min_fps: int,
+    target_width: int,
+    target_height: int,
+) -> Optional[Tuple[str, int, int, float]]:
+    """Query V4L2 for the highest-resolution mode supporting at least ``min_fps``.
+
+    Returns ``(fourcc, width, height, fps)`` or ``None`` if unavailable.
+    Prefers the highest pixel count meeting ``min_fps`` (breaking ties toward
+    the target aspect ratio and MJPG to keep USB bandwidth low).
+    """
+    path = _resolve_v4l2_path(device)
+    if path is None or not os.path.exists(path):
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return None
+    target_ratio = target_width / target_height
+    candidates: list[Tuple[Tuple[int, int, int, float], Tuple[str, int, int, float]]] = []
+    try:
+        fmt_idx = 0
+        while True:
+            fmt_buf = bytearray(64)
+            struct.pack_into("II", fmt_buf, 0, fmt_idx, _V4L2_BUF_TYPE_VIDEO_CAPTURE)
+            try:
+                fcntl.ioctl(fd, _VIDIOC_ENUM_FMT, fmt_buf)
+            except OSError:
+                break
+            pixfmt = struct.unpack_from("I", fmt_buf, 44)[0]
+            fourcc = struct.pack("<I", pixfmt).decode("ascii", errors="ignore")
+            size_idx = 0
+            while True:
+                size_buf = bytearray(44)
+                struct.pack_into("II", size_buf, 0, size_idx, pixfmt)
+                try:
+                    fcntl.ioctl(fd, _VIDIOC_ENUM_FRAMESIZES, size_buf)
+                except OSError:
+                    break
+                if struct.unpack_from("I", size_buf, 8)[0] == 1:  # discrete
+                    w, h = struct.unpack_from("II", size_buf, 12)
+                    fps_list: list[float] = []
+                    ival_idx = 0
+                    while True:
+                        ival_buf = bytearray(52)
+                        struct.pack_into("IIII", ival_buf, 0, ival_idx, pixfmt, w, h)
+                        try:
+                            fcntl.ioctl(fd, _VIDIOC_ENUM_FRAMEINTERVALS, ival_buf)
+                        except OSError:
+                            break
+                        if struct.unpack_from("I", ival_buf, 16)[0] == 1:  # discrete
+                            num, den = struct.unpack_from("II", ival_buf, 20)
+                            if num > 0:
+                                fps_list.append(den / num)
+                        ival_idx += 1
+                    eligible = [fps for fps in fps_list if fps + 1e-3 >= min_fps]
+                    if eligible and w > 0 and h > 0:
+                        # Pick the highest eligible FPS (e.g. 30 FPS) to minimize
+                        # frame latency; VLA/recording still samples at 15 Hz.
+                        chosen_fps = max(eligible)
+                        ratio_match = 1 if abs((w / h) - target_ratio) < 0.05 else 0
+                        is_mjpg = 1 if fourcc == "MJPG" else 0
+                        score = (w * h, ratio_match, is_mjpg, max(eligible))
+                        candidates.append((score, (fourcc, int(w), int(h), float(chosen_fps))))
+                size_idx += 1
+            fmt_idx += 1
+    finally:
+        os.close(fd)
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def _resize_to_target(
+    bgr: Any,
+    target_width: int,
+    target_height: int,
+    cv2_module: Any,
+) -> Any:
+    """Center-crop to target aspect ratio (avoiding stretch), then high-quality resize."""
+    src_h, src_w = bgr.shape[:2]
+    if src_w == target_width and src_h == target_height:
+        return bgr
+    target_ratio = target_width / target_height
+    src_ratio = src_w / src_h
+    if abs(src_ratio - target_ratio) > 1e-3:
+        if src_ratio > target_ratio:
+            crop_w = max(1, int(round(src_h * target_ratio)))
+            x0 = (src_w - crop_w) // 2
+            bgr = bgr[:, x0 : x0 + crop_w]
+        else:
+            crop_h = max(1, int(round(src_w / target_ratio)))
+            y0 = (src_h - crop_h) // 2
+            bgr = bgr[y0 : y0 + crop_h, :]
+    downscaling = bgr.shape[1] >= target_width and bgr.shape[0] >= target_height
+    interp = (
+        getattr(cv2_module, "INTER_AREA", 3)
+        if downscaling
+        else getattr(cv2_module, "INTER_LINEAR", 1)
+    )
+    return cv2_module.resize(bgr, (target_width, target_height), interpolation=interp)
 
 # Current host capture nodes. The metadata endpoints video1 and video3 must not
 # be used. Configure the environment variables below if Linux renumbers devices.
@@ -71,6 +194,10 @@ class _CameraWorker:
         self.height = height
         self.fps = fps
         self.cv2 = cv2_module
+        self.high_res_capture = os.environ.get("ELFIN_CAMERA_HIGH_RES", "true").lower() in (
+            "1", "true", "yes", "on"
+        )
+        self._capture_resolution: Optional[str] = None
         self._condition = threading.Condition()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -143,6 +270,7 @@ class _CameraWorker:
                 "frames": self._sequence,
                 "last_frame_age_sec": age,
                 "last_error": self._last_error,
+                "capture_resolution": self._capture_resolution,
             }
 
     @property
@@ -152,7 +280,10 @@ class _CameraWorker:
     def _run(self) -> None:
         while not self._stop.is_set():
             source = int(self.device) if self.device.isdigit() else self.device
-            capture = self.cv2.VideoCapture(source)
+            if _resolve_v4l2_path(self.device) is not None and hasattr(self.cv2, "CAP_V4L2"):
+                capture = self.cv2.VideoCapture(source, self.cv2.CAP_V4L2)
+            else:
+                capture = self.cv2.VideoCapture(source)
             if not capture.isOpened():
                 capture.release()
                 self._set_error(
@@ -187,7 +318,7 @@ class _CameraWorker:
 
                     failures = 0
                     if bgr.shape[1] != self.width or bgr.shape[0] != self.height:
-                        bgr = self.cv2.resize(bgr, (self.width, self.height))
+                        bgr = _resize_to_target(bgr, self.width, self.height, self.cv2)
                     rgb = self.cv2.cvtColor(bgr, self.cv2.COLOR_BGR2RGB)
                     with self._condition:
                         self._frame = rgb
@@ -206,10 +337,32 @@ class _CameraWorker:
                 self._stop.wait(RESTART_DELAY_SEC)
 
     def _configure(self, capture: Any) -> None:
+        req_fourcc: Optional[str] = None
+        req_width = self.width
+        req_height = self.height
+        req_fps = float(self.fps)
+
+        if self.high_res_capture:
+            best = _select_best_v4l2_mode(
+                self.device,
+                min_fps=self.fps,
+                target_width=self.width,
+                target_height=self.height,
+            )
+            if best is not None:
+                req_fourcc, req_width, req_height, req_fps = best
+
+        # Set FOURCC (e.g. MJPG) before width/height/FPS so V4L2 negotiates the
+        # high-FPS compressed mode instead of falling back to 3-5 FPS YUYV.
+        if req_fourcc and len(req_fourcc) == 4 and hasattr(self.cv2, "CAP_PROP_FOURCC"):
+            capture.set(
+                self.cv2.CAP_PROP_FOURCC,
+                self.cv2.VideoWriter_fourcc(*req_fourcc),
+            )
         for prop, value in (
-            (self.cv2.CAP_PROP_FRAME_WIDTH, self.width),
-            (self.cv2.CAP_PROP_FRAME_HEIGHT, self.height),
-            (self.cv2.CAP_PROP_FPS, self.fps),
+            (self.cv2.CAP_PROP_FRAME_WIDTH, req_width),
+            (self.cv2.CAP_PROP_FRAME_HEIGHT, req_height),
+            (self.cv2.CAP_PROP_FPS, req_fps),
             (self.cv2.CAP_PROP_BUFFERSIZE, 1),
         ):
             capture.set(prop, value)
@@ -217,16 +370,19 @@ class _CameraWorker:
         actual_width = int(capture.get(self.cv2.CAP_PROP_FRAME_WIDTH) or 0)
         actual_height = int(capture.get(self.cv2.CAP_PROP_FRAME_HEIGHT) or 0)
         actual_fps = capture.get(self.cv2.CAP_PROP_FPS) or 0.0
+        self._capture_resolution = (
+            f"{actual_width}x{actual_height}" if actual_width and actual_height else None
+        )
         LOGGER.info(
-            "%s camera opened %s (%dx%d at %.1f FPS; requested %dx%d at %d FPS)",
+            "%s camera opened %s (%dx%d%s at %.1f FPS -> resized to %dx%d)",
             self.name,
             self.device,
             actual_width,
             actual_height,
+            f" {req_fourcc}" if req_fourcc else "",
             actual_fps,
             self.width,
             self.height,
-            self.fps,
         )
 
     def _set_error(self, message: str) -> None:

@@ -43,6 +43,7 @@ ROS 2 Foxy (Docker), HansRobot TCP control, Gazebo simulation, and LeRobot / Smo
   - [7.1 CUDA Training (`smoke` & `full`)](#71-cuda-training-smoke--full)
   - [7.2 Apple Silicon (`MPS`) Training](#72-apple-silicon-mps-training)
   - [7.3 Transfer Initialization from LIBERO](#73-transfer-initialization-from-libero)
+  - [7.4 Multi-Task Training & Sorting SOP](#74-multi-task-training--sorting-sop)
 - [8. SmolVLA Testing & Rollout](#8-smolvla-testing--rollout)
   - [8.1 Offline & Gazebo Simulation Evaluation](#81-offline--gazebo-simulation-evaluation)
   - [8.2 Web UI Dry-Run & Live Physical Rollout](#82-web-ui-dry-run--live-physical-rollout)
@@ -694,6 +695,42 @@ PYTHONPATH="$PWD" scripts/train_smolvla.sh full
 
 *(Note: LIBERO uses Franka Panda EEF deltas whereas Elfin5 uses absolute joint degrees + gripper mm; verify checkpoints offline / in dry-run before physical rollout.)*
 
+### 7.4 Multi-Task Training & Sorting SOP
+
+SmolVLA is natively language-conditioned (`max_state_dim=32`, `max_action_dim=32`, `chunk_size=50`) and supports multiple tasks inside one LeRobot dataset (`meta/tasks.parquet` maps each episode's language prompt to its `task_index`).
+
+#### Current Repo Readiness
+| Component | Multi-task Status |
+| --- | --- |
+| **Web Episode Recorder** (`05 / Episode Recorder`) | Ready — enter any task prompt per episode or recording session |
+| **`scripts/clean_elfin5_dataset.py`** | Ready — trims idle frames while preserving each episode's own `task` string |
+| **`scripts/train_smolvla.sh`** | Ready — trains across all tasks present in `DATASET_ROOT` |
+| **Web Rollout UI** (`04 / SmolVLA Rollout`) | Ready — enter the desired prompt in **Task instruction** before clicking **Load checkpoint** *(changing prompts currently requires reloading the checkpoint)* |
+| **`scripts/merge_elfin5_datasets.py`** | Currently enforces a single-task safety guard (`len(tasks) == 1`); relax or add `--allow-multi-task` before merging different task datasets |
+
+#### Step-by-Step SOP (e.g. Keeping Duck Pick-and-Place + Adding Sorting Tasks)
+
+1. **Design prompts & scene so the model actually obeys language**:
+   - Use short, exact, consistent task strings (no typos or trailing spaces), e.g.:
+     - `"Move the yellow duck from the mat to the paper"`
+     - `"Put the red block into the left bin"`
+     - `"Put the blue block into the right bin"`
+   - **Include distractor / multiple objects on the table together during demos.** If Task A only ever shows a red block and Task B only ever shows a yellow duck, SmolVLA will ignore the text prompt and pick whichever object is visible.
+   - Keep episode counts balanced across tasks (**30–50 clean demos per task**) with varied object positions and consistent camera mounting/settings.
+2. **Record each new task**:
+   - In the Web UI (**05 / Episode Recorder**), enter the exact task string, record 30–50 crisp demos (minimal dead pause at start/end, consistent starting area), and click **Finish dataset**.
+3. **Merge old + new task datasets together (do NOT train sequentially on only the new task)**:
+   - Fine-tuning your duck checkpoint on *only* new sorting demos will cause catastrophic forgetting of the duck task.
+   - Instead, combine your existing duck dataset and new sorting datasets into one multi-task dataset (e.g., `data/elfin5-multitask-merged`) after enabling multi-task merging in `scripts/merge_elfin5_datasets.py`.
+4. **Clean & inspect**:
+   - Run `scripts/clean_elfin5_dataset.py` → `data/elfin5-multitask-cleaned` (preserves per-episode task strings while stripping dead pauses).
+   - Run `scripts/inspect_elfin5_dataset.py` to confirm all task labels are spelled cleanly, episode counts per task are balanced, and idle frame % is low (`< 15%`).
+5. **Train in `tmux`**:
+   - Fine-tune from `lerobot/smolvla_base` on the combined cleaned dataset with `DATASET_ROOT=data/elfin5-multitask-cleaned` and `DATASET_REPO_ID=local/elfin5-multitask-cleaned`.
+   - Keep `BATCH_SIZE=64`, `GRAD_ACCUM=1`, and GPU image transforms enabled; scale `TRAIN_STEPS` with task count (e.g., `10,000` for 1 task → **`15,000–20,000`** for 2–3 tasks, with `SAVE_FREQ=2500`).
+6. **Deploy & switch tasks**:
+   - In the Web UI, select the multi-task checkpoint, enter the **exact** task prompt used during training, load/start, and verify on the arm.
+
 ---
 
 ## 8. SmolVLA Testing & Rollout
@@ -745,9 +782,9 @@ PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
    ```
    Reconnect in the browser, load the checkpoint, verify **VLA playback speed** and **Joint step limit** (start conservatively at `50%`), check both safety confirmation boxes, and click **Enable VLA live**.
 
-   - Prefetched chunks default to **30 actions** (2.0 s horizon at 15 Hz, matching the 2.0 s freshness limit) and are aligned to the observation tick and elapsed time; stale past actions are skipped automatically (`actions_skipped` / `chunks_expired` shown in UI).
-   - Gripper targets are rate-limited (`5 mm` deadband / `0.5 s` minimum interval).
-   - Stop the policy (`SOFTWARE STOP` / `Space`) before changing playback/joint speed settings or switching back to manual control.
+   - Prefetched chunks default to **30 actions** (2.0 s horizon at 15 Hz, matching the 2.0 s freshness limit) and are aligned to the observation tick and elapsed time; fractional playback speeds (`25%`/`50%`/`75%`) linearly interpolate across 15 Hz ticks, and chunk handoffs use cosine blending + EMA joint smoothing (`ELFIN_VLA_SMOOTHING_ALPHA`, `ELFIN_VLA_CHUNK_BLEND_TICKS`).
+   - Gripper targets are rate-limited (`1 mm` deadband via `ELFIN_VLA_GRIPPER_DEADBAND_MM` / `0.5 s` minimum interval) and automatically retry on transient `SetRobotiq` timeouts with ServoJ `1036` recovery.
+   - Stop the policy (`STOP VLA`, `STOP / LATCH`, or `Space`) before changing playback/joint speed settings or switching back to manual control.
 
 ---
 
@@ -768,8 +805,13 @@ PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
 | `ELFIN_SERVO_HZ` | `15` | `elfin5_vla_bridge` | Fixed control/teleop/recording rate (must be `15`) |
 | `ELFIN_SERVO_MAX_STEP_DEG` | `1.0` | `elfin5_vla_bridge` | Reference step cap at 25 Hz (scaled to `~1.67°` at 15 Hz) |
 | `ELFIN_SERVO_WATCHDOG_SEC` | `0.1` | `elfin5_vla_bridge` | Max target age before latching software stop |
+| `ELFIN_SERVO_LOOKAHEAD_SEC` | `0.18` | `elfin5_vla_bridge` | HansRobot `StartServo` internal spline lookahead (`0.05..0.20 s`) |
+| `ELFIN_VLA_SMOOTHING_ALPHA` | `0.40` | `elfin5_vla_bridge` | EMA low-pass joint smoothing factor (`0.05..1.0`; `1.0` disables) |
+| `ELFIN_VLA_CHUNK_BLEND_TICKS` | `5` | `elfin5_vla_bridge` | Cosine ease-in ticks on VLA chunk boundaries (`0..15`) |
+| `ELFIN_VLA_GRIPPER_DEADBAND_MM` | `1.0` | `elfin5_vla_bridge` | Minimum gripper change (mm) before sending `SetRobotiq` |
 | `ELFIN_CAMERA_WRIST_DEVICE` | `/dev/video0` | `elfin5_vla_bridge` | Wrist V4L2 path or HTTP MJPEG URL |
 | `ELFIN_CAMERA_TOP_DEVICE` | `/dev/video2` | `elfin5_vla_bridge` | Top/scene V4L2 path or HTTP MJPEG URL |
+| `ELFIN_CAMERA_HIGH_RES` | `true` | `elfin5_vla_bridge` | Capture max V4L2 MJPG resolution at 30 FPS and downsample with `INTER_AREA` to `640×480` |
 | `ELFIN_WEB_HOST` / `ELFIN_WEB_PORT` | `0.0.0.0` / `8080` | `elfin5_vla_bridge` | Web UI bind address (`0.0.0.0` for LAN/Tailscale access; set `ELFIN_WEB_HOST=127.0.0.1` for loopback only) |
 | `SIM_GAZEBO_GUI` | `true` | `compose.sim.yaml` | Enable Gazebo GUI in noVNC (`false` for headless) |
 | `SIM_TCP_PORT` / `SIM_HTTP_PORT` | `10004` / `6082` | `compose.sim.yaml` | Gazebo Sim TCP & MJPEG/reset HTTP ports |

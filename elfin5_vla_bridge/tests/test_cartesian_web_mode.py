@@ -657,3 +657,48 @@ def test_vla_websocket_paces_ticks_close_to_15hz_under_tcp_latency():
     # Previously, wait_for(timeout=period) + 25 ms TCP work stretched intervals to ~92 ms.
     # With deadline scheduling, average interval stays near 66.7 ms (15 Hz).
     assert 0.055 <= avg_interval <= 0.080
+
+
+def test_stray_manual_action_during_vla_stop_does_not_kill_websocket():
+    class SlowStopTransport(FakeTransport):
+        def stop(self):
+            time.sleep(0.15)
+            super().stop()
+
+    robot = Elfin5Robot(
+        transport=SlowStopTransport(),
+        camera=FakeCamera(),
+        motion_allowed=True,
+        gripper_allowed=True,
+    )
+    with TestClient(create_app(robot)) as client:
+        assert client.post("/api/connect").status_code == 200
+        client.app.state.vla_controller = FakeVlaController()
+        with client.websocket_connect("/ws") as socket:
+            assert socket.receive_json()["type"] == "status"
+            started = client.post(
+                "/api/policy/start",
+                json={"mode": "live", "confirm_safety": True, "confirm_gripper": True},
+            )
+            assert started.status_code == 200
+            assert socket.receive_json()["type"] == "telemetry"
+
+            # Simulate browser sending a stray manual action while /api/policy/stop is in flight.
+            import threading
+
+            stop_result = {}
+
+            def run_stop():
+                stop_result["response"] = client.post("/api/policy/stop")
+
+            thread = threading.Thread(target=run_stop)
+            thread.start()
+            time.sleep(0.03)
+            socket.send_json({"type": "action", "mode": "joint", "action": [0.0] * 7})
+            thread.join(timeout=2.0)
+
+            assert stop_result["response"].status_code == 200
+            status = client.get("/api/status").json()
+            assert client.app.state.websocket_active is True
+            assert status["streaming"] is False
+            assert status["estop_latched"] is False

@@ -807,6 +807,8 @@ def create_app(
                     if "_reader_error" in message:
                         raise RuntimeError(message["_reader_error"])
                     if message.get("type") == "action":
+                        if app.state.vla_stopping:
+                            continue
                         if app.state.vla_active:
                             raise SafetyError("VLA policy owns the 15 Hz action stream")
                         if not driver.streaming:
@@ -821,7 +823,10 @@ def create_app(
                             if mode == "cartesian"
                             else driver.send_action
                         )
-                        await run_in_threadpool(send, message.get("action", []))
+                        async with app.state.robot_io_lock:
+                            if app.state.vla_stopping or app.state.vla_active or not driver.streaming:
+                                continue
+                            await run_in_threadpool(send, message.get("action", []))
                         action_dispatched = True
 
                 now = time.monotonic()
@@ -964,7 +969,7 @@ def create_app(
                         "gripper": driver.get_gripper_status(),
                         "gripper_control_enabled": app.state.gripper_control_enabled,
                         "gripper_command_active": app.state.gripper_command_active,
-                        "streaming": driver.streaming,
+                        "streaming": bool(driver.streaming and not app.state.vla_stopping),
                         "estop_latched": driver.safety.estop_latched,
                         "commanded_action": driver.commanded_action,
                         "web_recording": {
@@ -976,7 +981,7 @@ def create_app(
                             "error": app.state.web_recording_error,
                             "available": lerobot_available(),
                             "connected": driver.connected,
-                            "streaming": driver.streaming,
+                            "streaming": bool(driver.streaming and not app.state.vla_stopping),
                             "gripper_control_enabled": app.state.gripper_control_enabled,
                             "websocket_active": app.state.websocket_active,
                             "ready": bool(
