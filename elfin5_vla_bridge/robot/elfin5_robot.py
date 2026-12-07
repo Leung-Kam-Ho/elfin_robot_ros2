@@ -20,6 +20,7 @@ from elfin5_vla_bridge.rates import (
     CAMERA_WIDTH,
     CONTROL_HZ,
     DEFAULT_JOINT_STEP_DEG_AT_REFERENCE_HZ,
+    DEFAULT_SERVO_LOOKAHEAD_SEC,
     REFERENCE_CONTROL_HZ,
     DEFAULT_WATCHDOG_SEC,
 )
@@ -79,6 +80,9 @@ class Elfin5Robot:
         )
         scaled_step_deg = reference_step_deg * REFERENCE_CONTROL_HZ / CONTROL_HZ
 
+        servo_lookahead_sec = positive_float(
+            "ELFIN_SERVO_LOOKAHEAD_SEC", DEFAULT_SERVO_LOOKAHEAD_SEC
+        )
         motion_allowed = os.environ.get("ELFIN_SERVO_ALLOW_MOTION", "false").lower() in (
             "1", "true", "yes", "on"
         )
@@ -101,6 +105,7 @@ class Elfin5Robot:
             gripper_allowed=gripper_allowed,
             motion_allowed=motion_allowed,
             stream_hz=stream_hz,
+            servo_lookahead_sec=servo_lookahead_sec,
         )
 
     def __init__(
@@ -112,12 +117,16 @@ class Elfin5Robot:
         motion_allowed: bool = False,
         gripper_allowed: bool = False,
         stream_hz: float = CONTROL_HZ,
+        servo_lookahead_sec: float = DEFAULT_SERVO_LOOKAHEAD_SEC,
     ) -> None:
         if not math.isfinite(float(stream_hz)) or not math.isclose(
             float(stream_hz), CONTROL_HZ, rel_tol=0.0, abs_tol=1e-6
         ):
             raise ValueError(f"stream_hz is standardized at {CONTROL_HZ:g} Hz")
+        if not math.isfinite(float(servo_lookahead_sec)) or not 0.05 <= float(servo_lookahead_sec) <= 0.2:
+            raise ValueError("servo_lookahead_sec must be between 0.05 and 0.2 seconds")
         self.transport = transport or ElfinTcpTransport()
+        self.servo_lookahead_sec = float(servo_lookahead_sec)
         self.safety = safety or SafetyController()
         self.camera = camera or CameraStub()
         self.gripper_allowed = bool(gripper_allowed)
@@ -267,7 +276,7 @@ class Elfin5Robot:
         hold_action = self.safety.initialize(self._last_joint_deg)
         hold_action[6] = self.gripper.get_target_mm()
         self.transport.start_servo(
-            period_sec=1.0 / self.stream_hz, lookahead_sec=0.1
+            period_sec=1.0 / self.stream_hz, lookahead_sec=self.servo_lookahead_sec
         )
         self.transport.push_servo_j(hold_action[:6])
         self.safety.note_action(hold_action)
@@ -280,7 +289,7 @@ class Elfin5Robot:
         hold_action = self.safety.initialize_cartesian(pose, gripper_mm)
         self.transport.start_servo(
             period_sec=1.0 / self.stream_hz,
-            lookahead_sec=0.1,
+            lookahead_sec=self.servo_lookahead_sec,
             mode="cartesian",
         )
         self.transport.push_servo_p(pose)

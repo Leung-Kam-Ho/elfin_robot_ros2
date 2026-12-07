@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import queue
 import threading
 import time
@@ -22,6 +23,39 @@ CAMERA_RENAME_MAP = {
     "observation.images.top": "observation.images.camera1",
     "observation.images.wrist": "observation.images.camera2",
 }
+DEFAULT_JOINT_SMOOTHING_ALPHA = 0.40
+DEFAULT_CHUNK_BLEND_TICKS = 5
+DEFAULT_GRIPPER_DEADBAND_MM = 1.0
+
+
+def _env_smoothing_alpha() -> float:
+    raw = os.environ.get("ELFIN_VLA_SMOOTHING_ALPHA")
+    if raw is None or raw == "":
+        return DEFAULT_JOINT_SMOOTHING_ALPHA
+    value = float(raw)
+    if not math.isfinite(value) or not 0.05 <= value <= 1.0:
+        raise ValueError("ELFIN_VLA_SMOOTHING_ALPHA must be a finite number in 0.05..1.0")
+    return value
+
+
+def _env_chunk_blend_ticks() -> int:
+    raw = os.environ.get("ELFIN_VLA_CHUNK_BLEND_TICKS")
+    if raw is None or raw == "":
+        return DEFAULT_CHUNK_BLEND_TICKS
+    value = int(raw)
+    if not 0 <= value <= 15:
+        raise ValueError("ELFIN_VLA_CHUNK_BLEND_TICKS must be an integer in 0..15")
+    return value
+
+
+def _env_gripper_deadband_mm() -> float:
+    raw = os.environ.get("ELFIN_VLA_GRIPPER_DEADBAND_MM")
+    if raw is None or raw == "":
+        return DEFAULT_GRIPPER_DEADBAND_MM
+    value = float(raw)
+    if not math.isfinite(value) or not 0.0 <= value <= 140.0:
+        raise ValueError("ELFIN_VLA_GRIPPER_DEADBAND_MM must be a finite number in 0..140")
+    return value
 
 
 @dataclass
@@ -34,19 +68,22 @@ class _ActionChunk:
     consumed: int = 0
     last_action: list[float] | None = None
 
-    def elapsed_index(self, *, now: float, tick: int, playback_speed: float) -> int:
+    def elapsed_position(self, *, now: float, tick: int, playback_speed: float) -> float:
         # Account for both completed control ticks and a delayed control loop.
         # A queued action's index is relative to the observation that created it.
         elapsed_ticks = max(
-            tick - self.requested_tick,
+            float(tick - self.requested_tick),
             max(0.0, now - self.requested_at) * CONTROL_HZ,
         )
-        return int(elapsed_ticks * playback_speed + 1e-9)
+        return elapsed_ticks * playback_speed
+
+    def elapsed_index(self, *, now: float, tick: int, playback_speed: float) -> int:
+        return int(self.elapsed_position(now=now, tick=tick, playback_speed=playback_speed) + 1e-9)
 
     def discard_elapsed(self, *, elapsed_index: int) -> int:
         skipped = 0
         while self.actions and self.consumed < elapsed_index:
-            self.actions.popleft()
+            self.last_action = self.actions.popleft()
             self.consumed += 1
             skipped += 1
         return skipped
@@ -56,6 +93,18 @@ class _ActionChunk:
         self.consumed += 1
         self.last_action = action
         return action
+
+    def interpolate(self, fraction: float) -> list[float]:
+        """Linearly interpolate between last_action and the next queued action."""
+        assert self.last_action is not None
+        if not self.actions or fraction <= 1e-9:
+            return list(self.last_action)
+        weight = min(1.0, max(0.0, fraction))
+        nxt = self.actions[0]
+        return [
+            float(lo) + weight * (float(hi) - float(lo))
+            for lo, hi in zip(self.last_action, nxt)
+        ]
 
 
 def _mps_available(torch_module: Any) -> bool:
@@ -97,11 +146,16 @@ class SmolVLAPolicyRuntime:
         self.refill_actions = 6
         self.max_observation_age_sec = 2.0
         self.max_hold_sec = 3.0
-        self.gripper_deadband_mm = 5.0
+        self.gripper_deadband_mm = _env_gripper_deadband_mm()
         self.gripper_min_interval_sec = 0.5
         self.policy_speed = 1.0
         self.joint_speed = 1.0
         self._max_joint_step_deg = 0.0
+        self.joint_smoothing_alpha = _env_smoothing_alpha()
+        self.chunk_blend_ticks = _env_chunk_blend_ticks()
+        self._handoff_remaining = 0
+        self._handoff_from: list[float] | None = None
+        self._chunk_switches = 0
 
         self.metadata: Any = None
         self.features: dict[str, Any] | None = None
@@ -265,6 +319,9 @@ class SmolVLAPolicyRuntime:
         self._tick = 0
         self._current_chunk = None
         self._next_chunk = None
+        self._handoff_remaining = 0
+        self._handoff_from = None
+        self._chunk_switches = 0
         self._skipped_actions = 0
         self._expired_chunks = 0
         self._last_prediction = None
@@ -292,6 +349,8 @@ class SmolVLAPolicyRuntime:
         self._pending = False
         self._current_chunk = None
         self._next_chunk = None
+        self._handoff_remaining = 0
+        self._handoff_from = None
         self._drain(self._request_queue)
         self._drain(self._result_queue)
 
@@ -356,7 +415,9 @@ class SmolVLAPolicyRuntime:
         # A prefetched chunk starts at its observation, not at the handoff.
         # Drop all steps that have already elapsed before applying it, including
         # steps lost to inference latency, camera outages or slow TCP calls.
-        repeat_action = None
+        previous_chunk = self._current_chunk
+        selected_action: list[float] | None = None
+        buffered = 0
         if (
             self._current_chunk is not None
             and self._next_chunk is not None
@@ -373,8 +434,14 @@ class SmolVLAPolicyRuntime:
             chunk = self._current_chunk
             if chunk is None:
                 break
-            elapsed_index = chunk.elapsed_index(
+            elapsed_pos = chunk.elapsed_position(
                 now=now, tick=self._tick, playback_speed=self.policy_speed
+            )
+            elapsed_index = int(elapsed_pos + 1e-9)
+            frac = (
+                max(0.0, min(1.0, elapsed_pos - elapsed_index))
+                if self.policy_speed < 1.0
+                else 0.0
             )
             if now - chunk.requested_at > self.max_observation_age_sec:
                 self._expired_chunks += 1
@@ -382,8 +449,15 @@ class SmolVLAPolicyRuntime:
                 self._current_chunk = None
                 continue
             if chunk.last_action is not None and elapsed_index < chunk.consumed:
-                # Keep a slower policy target active across 15 Hz servo ticks.
-                repeat_action = chunk.last_action
+                if not chunk.actions and self._next_chunk is not None:
+                    # On the final fractional sub-tick of a finished chunk,
+                    # transition smoothly into the prefetched chunk instead of
+                    # repeating the last waypoint.
+                    self._current_chunk, self._next_chunk = self._next_chunk, None
+                    continue
+                # Linearly interpolate slower playback across 15 Hz servo ticks.
+                buffered = len(chunk.actions)
+                selected_action = chunk.interpolate(frac)
                 break
             if not chunk.actions:
                 self._current_chunk = None
@@ -391,12 +465,19 @@ class SmolVLAPolicyRuntime:
             skipped = chunk.discard_elapsed(elapsed_index=elapsed_index)
             self._skipped_actions += skipped
             if chunk.actions:
+                buffered = len(chunk.actions)
+                chunk.pop()
+                selected_action = chunk.interpolate(frac)
                 break
             self._expired_chunks += 1
             self.last_error = "Dropped expired policy chunk; waiting for fresh inference"
             self._current_chunk = None
 
-        buffered = len(self._current_chunk.actions) if self._current_chunk is not None else 0
+        if self._current_chunk is not None and self._current_chunk is not previous_chunk:
+            if previous_chunk is not None or self._last_prediction is not None:
+                self._chunk_switches += 1
+            self._begin_chunk_blend()
+
         # Slower playback can hit the fixed observation-age limit before the
         # chunk empties. Prefetch early enough without relaxing the limit.
         nearing_age_limit = bool(
@@ -410,12 +491,11 @@ class SmolVLAPolicyRuntime:
             self._put_latest(self._request_queue, (self._generation, now, self._tick, frame))
             self._pending = True
 
-        if self._current_chunk is None:
+        if self._current_chunk is None or selected_action is None:
             return None
-        action = repeat_action if repeat_action is not None else self._current_chunk.pop()
-        self._last_prediction = action
+        self._last_prediction = selected_action
         self._last_prediction_at = time.monotonic()
-        return list(action)
+        return list(selected_action)
 
     def rate_limit_gripper(self, action: list[float]) -> list[float]:
         target = list(action)
@@ -432,10 +512,52 @@ class SmolVLAPolicyRuntime:
         target[6] = self._last_gripper_target
         return target
 
+    def _begin_chunk_blend(self) -> None:
+        if self.chunk_blend_ticks > 0:
+            self._handoff_remaining = self.chunk_blend_ticks
+            self._handoff_from = None
+
+    def smooth_joint_action(
+        self, action: list[float], previous: list[float] | None = None
+    ) -> list[float]:
+        """Smooth joint targets with cosine chunk-handoff blending and EMA filtering.
+
+        Gripper targets (index 6) pass through unchanged. Raw inputs are validated
+        first so smoothing can never mask out-of-range or non-finite predictions.
+        """
+        if self._preview_safety is None:
+            raise RuntimeError("Preview safety is not initialized")
+        target = self._preview_safety.validate_target(action)
+        anchor = previous if previous is not None else self._last_applied
+        if anchor is None or len(anchor) != 7:
+            raise RuntimeError("No previous safe joint command is available")
+
+        blended = list(target)
+        if self._handoff_remaining > 0 and self.chunk_blend_ticks > 0:
+            if self._handoff_from is None:
+                self._handoff_from = [float(anchor[index]) for index in range(6)]
+            step_idx = self.chunk_blend_ticks - self._handoff_remaining + 1
+            weight = 0.5 * (1.0 - math.cos(math.pi * step_idx / self.chunk_blend_ticks))
+            for index in range(6):
+                start = self._handoff_from[index]
+                blended[index] = start + weight * (target[index] - start)
+            self._handoff_remaining -= 1
+            if self._handoff_remaining <= 0:
+                self._handoff_from = None
+
+        alpha = self.joint_smoothing_alpha
+        if alpha < 1.0:
+            for index in range(6):
+                prev = float(anchor[index])
+                blended[index] = prev + alpha * (blended[index] - prev)
+        return blended
+
     def clamp_preview(self, action: list[float]) -> list[float]:
         if self._preview_safety is None:
             raise RuntimeError("Preview safety is not initialized")
-        target = self.limit_joint_action(self.rate_limit_gripper(action))
+        target = self.rate_limit_gripper(action)
+        target = self.smooth_joint_action(target)
+        target = self.limit_joint_action(target)
         self._preview_safety.note_action(target)
         applied = self._preview_safety.step_toward(target)
         self._last_applied = list(applied)
@@ -486,6 +608,9 @@ class SmolVLAPolicyRuntime:
             "chunk_actions": self.chunk_actions,
             "policy_speed": self.policy_speed,
             "joint_speed": self.joint_speed,
+            "joint_smoothing_alpha": self.joint_smoothing_alpha,
+            "chunk_blend_ticks": self.chunk_blend_ticks,
+            "chunk_switches": self._chunk_switches,
             "actions_buffered": len(self._current_chunk.actions) if self._current_chunk is not None else 0,
             "actions_skipped": self._skipped_actions,
             "chunks_expired": self._expired_chunks,

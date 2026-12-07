@@ -568,7 +568,7 @@
               <code id="vla-action-output">No policy action yet.</code>
             </div>
             <div class="debug-line">
-              <span class="dl-key">Cmd Vector</span>
+              <span class="dl-key">Manual Sliders</span>
               <code id="action-vector">[0, 0, 0, 0, 0, 0, 0]</code>
             </div>
           </div>
@@ -579,6 +579,7 @@
         <div class="section-head">
           <h2 id="arm-sliders-heading">03 / Manual Arm Controls</h2>
           <div class="arm-header-controls">
+            <button id="sync-sliders" type="button" class="reset" title="Snap manual sliders to measured pose (hotkey: 0)">Sync to arm (0)</button>
             <label class="toolbar-label">Space
               <select id="control-mode" disabled>
                 <option value="joint">Joint · ServoJ</option>
@@ -1144,13 +1145,26 @@
         msg('VLA LIVE enabled. Model drives 15 Hz ServoJ; press Space or STOP / LATCH to abort.');
       } catch (e) { msg(`Could not enable VLA live mode: ${e.message}`); }
     };
+    function syncSlidersToMeasured() {
+      if (!connected) return;
+      const measuredPose = controlMode === 'joint' ? measuredJoint : measuredCartesian;
+      for (let index = 0; index < 6; index++) {
+        if (Number.isFinite(measuredPose[index])) setTarget(index, measuredPose[index]);
+      }
+      if (Number.isFinite(measuredJoint[6])) setTarget(6, measuredJoint[6]);
+    }
+    document.getElementById('sync-sliders').onclick = () => {
+      syncSlidersToMeasured();
+      msg('Manual sliders synced to latest measured pose.');
+    };
     document.getElementById('vla-stop').onclick = async () => {
       try {
         const result = await request('/api/policy/stop');
         updateVlaControls(result);
         streaming = false;
+        syncSlidersToMeasured();
         await refreshStatus();
-        msg('VLA policy stopped cleanly. You can adjust speed settings or start another run.');
+        msg('VLA policy stopped cleanly. Manual sliders synced to current pose.');
       } catch (e) { msg(`Could not stop VLA policy: ${e.message}`); }
     };
     document.getElementById('vla-unload').onclick = async () => {
@@ -1287,7 +1301,14 @@
           document.getElementById('control-mode').disabled = !connected || streaming || vlaActive;
         } else if (data.type === 'error') { msg(data.message); streaming = false; refreshStatus(); }
       };
-      ws.onclose = () => { socketReady = false; streaming = false; refreshStatus(); };
+      ws.onclose = () => {
+        socketReady = false;
+        streaming = false;
+        refreshStatus();
+        if (connected) {
+          setTimeout(() => { if (connected && !socketReady) startSocket(); }, 1000);
+        }
+      };
       ws.onerror = () => msg('WebSocket connection error');
     }
     async function sendPendingGripperTarget() {

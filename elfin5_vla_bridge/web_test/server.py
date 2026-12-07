@@ -183,6 +183,7 @@ def create_app(
     app.state.vla_active = False
     app.state.vla_live = False
     app.state.vla_loading = False
+    app.state.vla_stopping = False
     app.state.vla_error = None
     app.state.vla_last_prediction = None
     app.state.vla_last_applied = None
@@ -400,17 +401,23 @@ def create_app(
         if not app.state.vla_active or controller is None:
             raise HTTPException(status_code=409, detail="No VLA policy run is active")
         was_live = app.state.vla_live
-        # Clear active flags before awaiting I/O so the 15 Hz WebSocket loop
-        # does not race to dispatch another action while stopping.
+        # Set vla_stopping before clearing vla_active so the 15 Hz WebSocket loop
+        # cannot mistake the shutting-down VLA stream for an active manual stream
+        # and call driver.stream_tick() while driver.stop() is in flight.
+        app.state.vla_stopping = True
         app.state.vla_active = False
         app.state.vla_live = False
-        if was_live and driver.streaming:
-            try:
-                async with app.state.robot_io_lock:
-                    await run_in_threadpool(driver.stop, False)
-            except Exception as exc:
-                app.state.vla_error = str(exc)
-        await run_in_threadpool(controller.stop_run)
+        try:
+            if was_live and driver.streaming:
+                try:
+                    async with app.state.robot_io_lock:
+                        if driver.streaming:
+                            await run_in_threadpool(driver.stop, False)
+                except Exception as exc:
+                    app.state.vla_error = str(exc)
+            await run_in_threadpool(controller.stop_run)
+        finally:
+            app.state.vla_stopping = False
         return vla_status()
 
     @app.post("/api/policy/unload")
@@ -690,17 +697,22 @@ def create_app(
     @app.post("/api/stop")
     async def stop() -> dict[str, Any]:
         controller = app.state.vla_controller
-        if app.state.vla_active and controller is not None:
-            try:
-                await run_in_threadpool(controller.stop_run)
-            except Exception:
-                pass
-            app.state.vla_active = False
-            app.state.vla_live = False
+        app.state.vla_stopping = True
         try:
-            await run_in_threadpool(driver.stop, True)
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"Stop request failed: {exc}") from exc
+            if app.state.vla_active and controller is not None:
+                app.state.vla_active = False
+                app.state.vla_live = False
+                try:
+                    await run_in_threadpool(controller.stop_run)
+                except Exception:
+                    pass
+            try:
+                async with app.state.robot_io_lock:
+                    await run_in_threadpool(driver.stop, True)
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail=f"Stop request failed: {exc}") from exc
+        finally:
+            app.state.vla_stopping = False
         return {"streaming": False, "estop_latched": True, "note": "software stop requested"}
 
     @app.post("/api/reset-stop")
@@ -721,7 +733,7 @@ def create_app(
         await websocket.accept()
         LOGGER.info("Control WebSocket connected from %s", websocket.client)
         period = 1.0 / driver.stream_hz
-        last_read = 0.0
+        next_tick = time.monotonic() + period
         websocket_end_reason = "handler exited without a recorded close reason"
         disconnect_sentinel = object()
         disconnect_event = asyncio.Event()
@@ -768,11 +780,19 @@ def create_app(
         try:
             await websocket.send_json({"type": "status", "status": await status()})
             while True:
-                started = time.monotonic()
-                try:
-                    message = await asyncio.wait_for(latest_messages.get(), timeout=period)
-                except asyncio.TimeoutError:
-                    message = None
+                wait_timeout = max(0.0, next_tick - time.monotonic())
+                if wait_timeout == 0.0:
+                    try:
+                        message = latest_messages.get_nowait()
+                    except asyncio.QueueEmpty:
+                        message = None
+                else:
+                    try:
+                        message = await asyncio.wait_for(
+                            latest_messages.get(), timeout=wait_timeout
+                        )
+                    except asyncio.TimeoutError:
+                        message = None
                 # Drain anything already buffered. The last received action is
                 # the only one applied; stale gripper targets are discarded.
                 while not latest_messages.empty():
@@ -804,20 +824,40 @@ def create_app(
                         await run_in_threadpool(send, message.get("action", []))
                         action_dispatched = True
 
-                if driver.streaming and not action_dispatched and not app.state.vla_active:
-                    await run_in_threadpool(driver.stream_tick)
-                if app.state.vla_active:
+                now = time.monotonic()
+                tick_due = now >= next_tick
+                if tick_due:
+                    next_tick += period
+                    if now - next_tick > period:
+                        # Avoid back-to-back burst ticks after a stall or pause.
+                        next_tick = now + period
+
+                if (
+                    tick_due
+                    and driver.streaming
+                    and not action_dispatched
+                    and not app.state.vla_active
+                    and not app.state.vla_stopping
+                ):
+                    async with app.state.robot_io_lock:
+                        if (
+                            driver.streaming
+                            and not app.state.vla_active
+                            and not app.state.vla_stopping
+                        ):
+                            await run_in_threadpool(driver.stream_tick)
+                if app.state.vla_active or app.state.vla_stopping:
                     # The policy path dispatches its own one safety-limited action
                     # in the telemetry block below; do not also send stream_tick().
                     action_dispatched = True
 
-                # Poll telemetry at the shared 15 Hz rate. The
-                # transport serializes each TCP request; this is intentionally
+                # Poll telemetry and dispatch VLA actions on the fixed 15 Hz schedule.
+                # The transport serializes each TCP request; this is intentionally
                 # a test interface, not a hard-real-time servo controller.
                 if (
-                    driver.connected
+                    tick_due
+                    and driver.connected
                     and not app.state.gripper_command_active
-                    and time.monotonic() - last_read >= period
                 ):
                     vla_action = None
                     controller = app.state.vla_controller
@@ -839,6 +879,10 @@ def create_app(
                                 raise SafetyError("VLA has no safe hold target")
                             if app.state.vla_live and driver.streaming:
                                 submitted = controller.rate_limit_gripper(target)
+                                if hasattr(controller, "smooth_joint_action"):
+                                    submitted = controller.smooth_joint_action(
+                                        submitted, driver.safety.commanded_action
+                                    )
                                 submitted = controller.limit_joint_action(
                                     submitted, driver.safety.commanded_action
                                 )
@@ -870,8 +914,7 @@ def create_app(
                                 consecutive_telemetry_errors,
                                 exc,
                             )
-                            last_read = time.monotonic()
-                            await asyncio.sleep(period)
+                            next_tick = time.monotonic() + period
                             continue
                         if consecutive_telemetry_errors:
                             LOGGER.info(
@@ -880,7 +923,6 @@ def create_app(
                             )
                             consecutive_telemetry_errors = 0
                         camera_status = driver.get_camera_status()
-                    last_read = time.monotonic()
                     recorder = app.state.web_recorder
                     if recorder is not None and recorder.recording:
                         try:
@@ -949,9 +991,6 @@ def create_app(
                         "vla_policy": vla_status(),
                     }
                     await websocket.send_json(telemetry)
-                remaining = period - (time.monotonic() - started)
-                if remaining > 0:
-                    await asyncio.sleep(remaining)
         except WebSocketDisconnect as exc:
             websocket_end_reason = (
                 f"client disconnected (code={exc.code}, reason={exc.reason!r})"

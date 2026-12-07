@@ -407,6 +407,43 @@ def test_web_policy_live_routes_actions_through_safety_limited_servoj():
         assert robot.streaming is False
 
 
+def test_web_policy_stop_does_not_race_with_websocket_stream_tick():
+    class SlowStopTransport(FakeTransport):
+        def stop(self):
+            # Yield across multiple 15 Hz ticks to expose any stop/stream_tick race.
+            time.sleep(0.15)
+            super().stop()
+
+    transport = SlowStopTransport()
+    robot = Elfin5Robot(
+        transport=transport,
+        camera=FakeCamera(),
+        motion_allowed=True,
+        gripper_allowed=True,
+    )
+    with TestClient(create_app(robot)) as client:
+        assert client.post("/api/connect").status_code == 200
+        client.app.state.vla_controller = FakeVlaController()
+        with client.websocket_connect("/ws") as socket:
+            assert socket.receive_json()["type"] == "status"
+            for _ in range(2):
+                started = client.post(
+                    "/api/policy/start",
+                    json={
+                        "mode": "live",
+                        "confirm_safety": True,
+                        "confirm_gripper": True,
+                    },
+                )
+                assert started.status_code == 200
+                time.sleep(0.1)
+                stopped = client.post("/api/policy/stop")
+                assert stopped.status_code == 200
+                assert robot.streaming is False
+                assert robot.safety.estop_latched is False
+                assert client.app.state.websocket_active is True
+
+
 @pytest.mark.parametrize("name,value", [
     ("joint_speed", 1.01), ("joint_speed", 0), ("policy_speed", "nan"),
     ("policy_speed", True), ("policy_speed", None),
@@ -546,3 +583,77 @@ def test_transient_joint_read_error_does_not_stop_recording(caplog):
                 )
                 assert recorder.recording is True
                 assert client.post("/api/record/stop").status_code == 200
+
+
+def test_servo_lookahead_defaults_to_018_and_is_configurable():
+    recorded_lookaheads = []
+
+    class LookaheadTransport(FakeTransport):
+        def start_servo(self, period_sec, lookahead_sec, mode="joint"):
+            recorded_lookaheads.append((mode, lookahead_sec))
+            super().start_servo(period_sec, lookahead_sec, mode=mode)
+
+    transport = LookaheadTransport()
+    robot = Elfin5Robot(transport=transport, camera=FakeCamera(), motion_allowed=True)
+    robot.connect()
+    robot.start_streaming(mode="joint")
+    robot.stop(latch=False)
+    assert recorded_lookaheads == [("joint", 0.18)]
+
+    custom = Elfin5Robot(
+        transport=transport,
+        camera=FakeCamera(),
+        motion_allowed=True,
+        servo_lookahead_sec=0.2,
+    )
+    custom.connect()
+    custom.start_streaming(mode="cartesian")
+    custom.stop(latch=False)
+    assert recorded_lookaheads[-1] == ("cartesian", 0.2)
+
+
+def test_vla_websocket_paces_ticks_close_to_15hz_under_tcp_latency():
+    class LatencyTransport(FakeTransport):
+        def __init__(self):
+            super().__init__()
+            self.push_times = []
+
+        def read_joint_positions_deg(self):
+            time.sleep(0.015)
+            return super().read_joint_positions_deg()
+
+        def push_servo_j(self, positions_deg):
+            time.sleep(0.010)
+            self.push_times.append(time.monotonic())
+            super().push_servo_j(positions_deg)
+
+    transport = LatencyTransport()
+    robot = Elfin5Robot(
+        transport=transport,
+        camera=FakeCamera(),
+        motion_allowed=True,
+        gripper_allowed=True,
+    )
+    with TestClient(create_app(robot)) as client:
+        assert client.post("/api/connect").status_code == 200
+        client.app.state.vla_controller = FakeVlaController()
+        with client.websocket_connect("/ws") as socket:
+            assert socket.receive_json()["type"] == "status"
+            started = client.post(
+                "/api/policy/start",
+                json={"mode": "live", "confirm_safety": True, "confirm_gripper": True},
+            )
+            assert started.status_code == 200
+            for _ in range(5):
+                message = socket.receive_json()
+                assert message["type"] == "telemetry"
+            assert client.post("/api/policy/stop").status_code == 200
+
+    # Ignore the initial hold push from enable_streaming; measure live 15 Hz ticks.
+    tick_times = transport.push_times[1:]
+    assert len(tick_times) >= 4
+    intervals = [b - a for a, b in zip(tick_times, tick_times[1:])]
+    avg_interval = sum(intervals) / len(intervals)
+    # Previously, wait_for(timeout=period) + 25 ms TCP work stretched intervals to ~92 ms.
+    # With deadline scheduling, average interval stays near 66.7 ms (15 Hz).
+    assert 0.055 <= avg_interval <= 0.080
