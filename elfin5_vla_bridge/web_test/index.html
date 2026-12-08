@@ -1111,7 +1111,7 @@
           task:document.getElementById('vla-task').value,
           device:document.getElementById('vla-device').value,
           chunk_actions:Number(document.getElementById('vla-chunk-actions').value),
-          refill_actions:Math.min(6, Number(document.getElementById('vla-chunk-actions').value) - 1),
+          refill_actions:Math.min(2, Number(document.getElementById('vla-chunk-actions').value) - 1),
         });
         updateVlaControls(result);
         msg(`Loaded ${result.job_name}; dry-run is available without enabling motion.`);

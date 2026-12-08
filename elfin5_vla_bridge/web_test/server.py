@@ -35,6 +35,21 @@ from elfin5_vla_bridge.web_test.vla_policy import SmolVLAPolicyRuntime
 REPO_ROOT = Path(__file__).resolve().parents[2]
 POLICY_OUTPUT_ROOT = REPO_ROOT / "outputs" / "train" / "smolvla_elfin5"
 LOGGER = logging.getLogger("uvicorn.error")
+DEFAULT_VLA_GRIPPER_SYNC_MM = 80.0
+
+
+def _env_vla_gripper_sync_mm() -> float | None:
+    """Return initial gripper sync width (mm) before first live VLA run, or None if disabled."""
+    raw = os.environ.get("ELFIN_VLA_GRIPPER_SYNC_MM")
+    if raw is None or raw.strip() == "":
+        return DEFAULT_VLA_GRIPPER_SYNC_MM
+    text = raw.strip().lower()
+    if text in ("none", "off", "false", "disable", "disabled"):
+        return None
+    value = float(text)
+    if not math.isfinite(value) or not 0.0 <= value <= 140.0:
+        raise ValueError("ELFIN_VLA_GRIPPER_SYNC_MM must be a finite number in 0..140 or 'off'")
+    return value
 
 
 def _env_int(name: str, default: int) -> int:
@@ -114,6 +129,9 @@ def create_app(
             "available": lerobot_available(),
             "loading": app.state.vla_loading,
             "loaded": bool(controller is not None and controller.loaded),
+            "warmed_up": bool(controller_status.get("warmed_up", False)),
+            "warmup_duration_sec": controller_status.get("warmup_duration_sec"),
+            "gripper_synced": driver.gripper.synced,
             "active": app.state.vla_active,
             "live": app.state.vla_live,
             "ready": bool(
@@ -278,7 +296,7 @@ def create_app(
             raise HTTPException(status_code=400, detail="device must be cuda, mps, cpu, or auto")
         try:
             chunk_actions = int(payload.get("chunk_actions", 16))
-            refill_actions = int(payload.get("refill_actions", 6))
+            refill_actions = int(payload.get("refill_actions", 2))
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail="chunk_actions and refill_actions must be integers") from exc
         if not 1 <= chunk_actions <= 50:
@@ -369,19 +387,40 @@ def create_app(
             if not driver.gripper.hardware_enabled:
                 raise HTTPException(status_code=403, detail="Set ELFIN_SERVO_ALLOW_GRIPPER=true before live VLA")
         try:
-            observation = await run_in_threadpool(driver.get_observation)
-            initial_state = driver.state_vector(observation)
-            await run_in_threadpool(
-                controller.start_run,
-                mode,
-                initial_state,
-                max_joint_step_deg=driver.safety.max_joint_step_deg,
-                watchdog_sec=driver.safety.watchdog_sec,
-                policy_speed=speeds["policy_speed"],
-                joint_speed=speeds["joint_speed"],
-            )
-            if mode == "live":
-                await run_in_threadpool(driver.start_streaming, "joint")
+            async with app.state.robot_io_lock:
+                if (
+                    mode == "live"
+                    and driver.gripper.hardware_enabled
+                    and not driver.gripper.synced
+                ):
+                    sync_mm = _env_vla_gripper_sync_mm()
+                    if sync_mm is not None:
+                        LOGGER.info(
+                            "Syncing unsynced physical gripper to %.1f mm before live VLA start",
+                            sync_mm,
+                        )
+                        app.state.gripper_command_active = True
+                        try:
+                            await run_in_threadpool(
+                                driver.command_gripper_position_mm,
+                                sync_mm,
+                                True,
+                            )
+                        finally:
+                            app.state.gripper_command_active = False
+                observation = await run_in_threadpool(driver.get_observation)
+                initial_state = driver.state_vector(observation)
+                await run_in_threadpool(
+                    controller.start_run,
+                    mode,
+                    initial_state,
+                    max_joint_step_deg=driver.safety.max_joint_step_deg,
+                    watchdog_sec=driver.safety.watchdog_sec,
+                    policy_speed=speeds["policy_speed"],
+                    joint_speed=speeds["joint_speed"],
+                )
+                if mode == "live":
+                    await run_in_threadpool(driver.start_streaming, "joint")
         except Exception as exc:
             try:
                 await run_in_threadpool(controller.stop_run)
@@ -883,14 +922,33 @@ def create_app(
                             if target is None:
                                 raise SafetyError("VLA has no safe hold target")
                             if app.state.vla_live and driver.streaming:
-                                submitted = controller.rate_limit_gripper(target)
-                                if hasattr(controller, "smooth_joint_action"):
-                                    submitted = controller.smooth_joint_action(
+                                if (
+                                    driver.gripper_retry_pending
+                                    and driver.pending_gripper_target_mm is not None
+                                    and driver.safety.commanded_action is not None
+                                ):
+                                    submitted = [
+                                        *driver.safety.commanded_action[:6],
+                                        float(driver.pending_gripper_target_mm),
+                                    ]
+                                else:
+                                    raw_target = list(target)
+                                    submitted = list(raw_target)
+                                    if hasattr(controller, "smooth_joint_action"):
+                                        submitted = controller.smooth_joint_action(
+                                            submitted, driver.safety.commanded_action
+                                        )
+                                    submitted = controller.limit_joint_action(
                                         submitted, driver.safety.commanded_action
                                     )
-                                submitted = controller.limit_joint_action(
-                                    submitted, driver.safety.commanded_action
-                                )
+                                    if hasattr(controller, "coordinate_gripper_close"):
+                                        submitted = controller.coordinate_gripper_close(
+                                            raw_target=raw_target,
+                                            limited_target=submitted,
+                                            anchor=driver.safety.commanded_action,
+                                        )
+                                    else:
+                                        submitted = controller.rate_limit_gripper(submitted)
                                 async with app.state.robot_io_lock:
                                     if app.state.vla_active and app.state.vla_live and driver.streaming:
                                         applied = await run_in_threadpool(driver.send_action, submitted)

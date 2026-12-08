@@ -199,7 +199,12 @@ class ElfinTcpTransport:
         """Read Robotiq busy state; this is not gripper position feedback."""
         if not self._connected:
             raise RuntimeError("Transport is not connected")
-        return parse_robotiq_moving(self.client.request("RobotiqStatus,;"))
+        if isinstance(self.client, HansRobotTcpClient):
+            gripper_timeout = max(self.client.response_timeout, 1.0)
+            fields = self.client.request("RobotiqStatus,;", response_timeout=gripper_timeout)
+        else:
+            fields = self.client.request("RobotiqStatus,;")
+        return parse_robotiq_moving(fields)
 
     def check_gripper_ready(self, allow_arm_motion: bool = False) -> None:
         """Check controller health before independent Robotiq commands.
@@ -232,7 +237,7 @@ class ElfinTcpTransport:
         if not math.isfinite(poll_period_sec) or poll_period_sec <= 0:
             raise ValueError("poll_period_sec must be positive and finite")
         self.check_gripper_ready()
-        self.client.request(format_robotiq_command(position_mm, speed_mm_s, force))
+        self.send_gripper_position_mm(position_mm, speed_mm_s=speed_mm_s, force=force)
         deadline = time.monotonic() + timeout_sec
         while time.monotonic() < deadline:
             if not self.read_gripper_moving():

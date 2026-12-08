@@ -261,3 +261,129 @@ def test_smooth_joint_action_damps_jitter_and_blends_chunk_handoffs(runtime):
     assert steps[0] < 0.15
     assert steps == sorted(steps)
     assert steps[-1] > 1.0
+
+
+def test_warmup_engine_runs_dummy_pass_resets_state_and_syncs_cuda(monkeypatch):
+    calls = []
+    built_obs = {}
+
+    constants = ModuleType("lerobot.utils.constants")
+    constants.OBS_STR = "observation"
+    features_mod = ModuleType("lerobot.utils.feature_utils")
+
+    def fake_build_frame(_features, observation, prefix):
+        built_obs.update(observation)
+        assert prefix == "observation"
+        return {"dummy": True}
+
+    features_mod.build_dataset_frame = fake_build_frame
+    monkeypatch.setitem(sys.modules, "lerobot", ModuleType("lerobot"))
+    monkeypatch.setitem(sys.modules, "lerobot.utils", ModuleType("lerobot.utils"))
+    monkeypatch.setitem(sys.modules, "lerobot.utils.constants", constants)
+    monkeypatch.setitem(sys.modules, "lerobot.utils.feature_utils", features_mod)
+
+    engine = SimpleNamespace(
+        reset=lambda: calls.append("engine.reset"),
+        get_action=lambda frame: calls.append(("engine.get_action", frame)),
+    )
+    policy = SimpleNamespace(
+        drop_queued_actions=lambda: calls.append("policy.drop_queued_actions")
+    )
+    torch_stub = SimpleNamespace(
+        cuda=SimpleNamespace(synchronize=lambda: calls.append("cuda.synchronize"))
+    )
+
+    elapsed = SmolVLAPolicyRuntime._warmup_engine(
+        engine=engine,
+        policy=policy,
+        features={},
+        device="cuda",
+        torch_module=torch_stub,
+    )
+    assert elapsed >= 0.0
+    assert calls == [
+        "engine.reset",
+        ("engine.get_action", {"dummy": True}),
+        "policy.drop_queued_actions",
+        "engine.reset",
+        "cuda.synchronize",
+    ]
+    assert built_obs["gripper_pos_mm"] == 80.0
+    assert built_obs["top"].shape == (480, 640, 3)
+    assert built_obs["wrist"].shape == (480, 640, 3)
+
+
+def test_coalesce_gripper_close_collapses_incremental_closing_burst(runtime):
+    controller, clock = runtime
+    controller.start_run("dry-run", [0.0] * 6 + [90.0], max_joint_step_deg=5.0, watchdog_sec=0.1)
+    # Simulate incremental demo taps: 90 -> 71 -> 57 -> 47 -> 39 -> 39 -> 80 (release later)
+    chunk_actions = [
+        [0.0] * 6 + [71.0],
+        [0.0] * 6 + [57.0],
+        [0.0] * 6 + [47.0],
+        [0.0] * 6 + [39.0],
+        [0.0] * 6 + [39.0],
+        [0.0] * 6 + [80.0],
+    ]
+    controller._current_chunk = _ActionChunk(clock.now, 1, deque(chunk_actions))
+    selected = tick(controller, clock)
+    # Coalesces straight to 39.0 instead of firing partial 71.0 and getting rate-limited.
+    assert selected[6] == pytest.approx(39.0)
+
+
+def test_coordinate_gripper_close_waits_for_arm_settle_then_holds_and_refreshes(runtime):
+    controller, clock = runtime
+    controller.start_run("live", [0.0] * 6 + [80.0], max_joint_step_deg=1.0, watchdog_sec=0.1)
+    controller.close_settle_deg = 2.0
+    controller.close_settle_max_sec = 0.4
+    controller.gripper_close_dwell_sec = 0.85
+
+    # Arm joints still lag raw target by 5 deg -> defer closing gripper.
+    raw_target = [5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 25.0]
+    lagging_limited = [0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 25.0]
+    deferred = controller.coordinate_gripper_close(
+        raw_target=raw_target, limited_target=lagging_limited, anchor=[0.0] * 6 + [80.0]
+    )
+    assert deferred[6] == pytest.approx(80.0)
+    assert deferred[0] == pytest.approx(0.5)
+
+    # Once arm joints are within 2 deg, close executes and triggers post-close dwell.
+    clock.now += 1 / 15
+    settled_limited = [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 25.0]
+    closed = controller.coordinate_gripper_close(
+        raw_target=raw_target, limited_target=settled_limited, anchor=[3.5] * 6 + [80.0]
+    )
+    assert closed[6] == pytest.approx(25.0)
+
+    # Load a stale pre-grasp lift chunk; during the 0.85 s dwell, next_action must hold
+    # the grasp pose instead of advancing into the lift chunk.
+    controller._current_chunk = _ActionChunk(
+        clock.now, 1, deque([[20.0] * 6 + [25.0]] * 8)
+    )
+    clock.now += 0.2
+    held = controller.next_action({}, {})
+    assert held == pytest.approx([3.5] * 6 + [25.0])
+
+    # After the 0.85 s dwell finishes, stale pre-grasp chunks are invalidated and a fresh
+    # post-close observation is requested.
+    clock.now += 0.75
+    after_dwell = controller.next_action({}, {})
+    assert after_dwell is None
+    assert controller._current_chunk is None
+    assert not controller._request_queue.empty()
+
+
+def test_smooth_chunk_joints_damps_jitter_with_zero_phase_lag_and_keeps_gripper():
+    # Alternating +/-1.5 deg high-frequency jitter around 60 deg + distinct gripper values.
+    raw = [[60.0 + (1.5 if i % 2 == 0 else -1.5)] + [0.0] * 5 + [float(80 - 10 * i)] for i in range(6)]
+    smoothed = SmolVLAPolicyRuntime._smooth_chunk_joints(raw)
+    assert len(smoothed) == len(raw)
+    # Interior jitter is damped by 80% (1.5 -> 0.3 deg) while gripper passes through untouched.
+    assert abs(smoothed[2][0] - 60.0) == pytest.approx(0.3)
+    assert abs(smoothed[3][0] - 60.0) == pytest.approx(0.3)
+    assert [row[6] for row in smoothed] == [row[6] for row in raw]
+
+    # Linear ramp has zero lag in the interior.
+    ramp = [[float(i)] + [0.0] * 6 for i in range(7)]
+    smoothed_ramp = SmolVLAPolicyRuntime._smooth_chunk_joints(ramp)
+    assert [smoothed_ramp[i][0] for i in range(2, 5)] == pytest.approx([2.0, 3.0, 4.0])

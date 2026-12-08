@@ -40,3 +40,29 @@ def test_resolve_v4l2_path_handles_local_nodes_and_urls():
     assert _resolve_v4l2_path("/dev/video2") == "/dev/video2"
     assert _resolve_v4l2_path("0") == "/dev/video0"
     assert _resolve_v4l2_path("http://127.0.0.1:6082/top.mjpeg") is None
+
+
+def test_clean_dataset_preserves_post_close_dwell_while_trimming_other_idle():
+    from scripts.clean_elfin5_dataset import select_kept_indices
+
+    # 30 frames: arm moves to grasp (0..4), closes gripper at frame 5 (80 -> 20 mm),
+    # waits 20 idle frames (6..25) for physical jaw closing, then lifts (26..29).
+    states = np.zeros((30, 7), dtype=np.float32)
+    states[:, 6] = 80.0
+    for i in range(5):
+        states[i, 0] = float(i)
+    states[5:, 0] = 4.0
+    states[6:, 6] = 20.0
+    for i in range(26, 30):
+        states[i, 0] = 4.0 + float(i - 25)
+    actions = np.vstack([states[1:], states[-1:]])
+
+    kept = select_kept_indices(
+        states,
+        actions,
+        max_mid_idle_run=1,
+        gripper_close_dwell_frames=18,
+    )
+    # 18 of the 20 post-close idle frames are preserved instead of collapsing to 1.
+    post_close_idle_kept = [i for i in kept if 6 <= i <= 24]
+    assert len(post_close_idle_kept) == 18

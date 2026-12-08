@@ -54,6 +54,7 @@ def select_kept_indices(
     trim_leading_keep: int = 1,
     trim_trailing_keep: int = 2,
     max_mid_idle_run: int = 1,
+    gripper_close_dwell_frames: int = 18,
 ) -> list[int]:
     """Choose frame indices to keep for a single episode."""
     n = len(states)
@@ -63,18 +64,23 @@ def select_kept_indices(
     # A frame i is considered active if its transition to i+1 (or its recorded action)
     # moves any arm joint beyond joint_threshold_deg or changes gripper beyond gripper_threshold_mm.
     active = np.zeros(n, dtype=bool)
+    gripper_closing = np.zeros(n, dtype=bool)
     for i in range(n):
         nxt_state = states[i + 1] if i + 1 < n else actions[i]
         joint_delta = max(
             float(np.max(np.abs(nxt_state[:6] - states[i, :6]))),
             float(np.max(np.abs(actions[i, :6] - states[i, :6]))),
         )
-        grip_delta = max(
-            abs(float(nxt_state[6] - states[i, 6])),
-            abs(float(actions[i, 6] - states[i, 6])),
-        )
+        grip_step_state = float(nxt_state[6] - states[i, 6])
+        grip_step_action = float(actions[i, 6] - states[i, 6])
+        grip_delta = max(abs(grip_step_state), abs(grip_step_action))
         active[i] = (joint_delta >= joint_threshold_deg) or (
             grip_delta >= gripper_threshold_mm
+        )
+        # GripperStub echoes commanded width immediately while the physical
+        # Robotiq still needs ~1 s to close; preserve post-close dwell frames.
+        gripper_closing[i] = (
+            min(grip_step_state, grip_step_action) <= -gripper_threshold_mm
         )
 
     active_indices = np.flatnonzero(active)
@@ -89,6 +95,7 @@ def select_kept_indices(
 
     kept: list[int] = []
     idle_run = 0
+    post_close_dwell_remaining = 0
     for i in range(start_idx, end_idx + 1):
         # Always preserve the trimmed leading/trailing window boundaries.
         if i < first_active or i > last_active:
@@ -97,9 +104,16 @@ def select_kept_indices(
         if active[i]:
             kept.append(i)
             idle_run = 0
+            if gripper_closing[i]:
+                post_close_dwell_remaining = max(0, int(gripper_close_dwell_frames))
+            else:
+                post_close_dwell_remaining = 0
         else:
             idle_run += 1
-            if idle_run <= max_mid_idle_run:
+            if post_close_dwell_remaining > 0:
+                kept.append(i)
+                post_close_dwell_remaining -= 1
+            elif idle_run <= max_mid_idle_run:
                 kept.append(i)
     return kept
 
@@ -171,6 +185,18 @@ def main() -> int:
         help="Max consecutive idle frames to keep mid-episode (default: 1)",
     )
     parser.add_argument(
+        "--gripper-close-dwell-frames",
+        type=int,
+        default=18,
+        help="Idle frames to preserve after gripper-close transitions for physical jaw closing (default: 18 = 1.2s at 15 FPS)",
+    )
+    parser.add_argument(
+        "--min-gripper-close-mm",
+        type=float,
+        default=10.0,
+        help="Drop episodes whose total gripper closing stroke is below this threshold in mm; set 0 to disable (default: 10.0)",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Analyze and print cleaning stats without writing a new dataset",
@@ -215,6 +241,7 @@ def main() -> int:
     episode_ids = sorted(int(e) for e in np.unique(ep_col))
     plan: list[tuple[int, list[int], str]] = []
     dropped_short: list[tuple[int, int]] = []
+    dropped_no_close: list[tuple[int, float]] = []
     raw_idle_count = 0
     clean_idle_count = 0
     raw_total_frames = len(ep_col)
@@ -239,6 +266,11 @@ def main() -> int:
             dropped_short.append((ep_id, len(states)))
             continue
 
+        total_close_mm = max(0.0, float(-np.sum(np.minimum(0.0, np.diff(states[:, 6])))))
+        if args.min_gripper_close_mm > 0.0 and total_close_mm < args.min_gripper_close_mm:
+            dropped_no_close.append((ep_id, round(total_close_mm, 1)))
+            continue
+
         kept = select_kept_indices(
             states,
             actions,
@@ -247,6 +279,7 @@ def main() -> int:
             trim_leading_keep=args.trim_leading_keep,
             trim_trailing_keep=args.trim_trailing_keep,
             max_mid_idle_run=args.max_mid_idle_run,
+            gripper_close_dwell_frames=args.gripper_close_dwell_frames,
         )
         if len(kept) < args.min_clean_episode_frames:
             dropped_short.append((ep_id, len(states)))
@@ -273,6 +306,7 @@ def main() -> int:
     print(f"  Raw idle (<0.01 deg):     {raw_idle_count / max(1, raw_total_frames) * 100:.1f}%")
     print(f"  Raw median start pause:   {np.median(raw_initial_still):.0f} frames ({np.median(raw_initial_still)/15:.1f}s)")
     print(f"Dropped short/aborted eps:  {dropped_short}")
+    print(f"Dropped no-close eps:       {dropped_no_close}")
     print(f"Cleaned plan:               {len(plan)} episodes, {clean_total_frames} frames")
     print(f"  Clean idle (<0.01 deg):   {clean_idle_count / max(1, clean_total_frames) * 100:.1f}%")
     print(f"  Clean median start pause: {np.median(clean_initial_still):.0f} frames ({np.median(clean_initial_still)/15:.1f}s)")

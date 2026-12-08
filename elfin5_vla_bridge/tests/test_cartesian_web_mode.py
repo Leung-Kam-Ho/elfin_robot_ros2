@@ -702,3 +702,113 @@ def test_stray_manual_action_during_vla_stop_does_not_kill_websocket():
             assert client.app.state.websocket_active is True
             assert status["streaming"] is False
             assert status["estop_latched"] is False
+
+
+def test_live_vla_start_auto_syncs_unsynced_gripper_once_and_not_in_dry_run():
+    transport = FakeTransport()
+    robot = Elfin5Robot(
+        transport=transport,
+        camera=FakeCamera(),
+        motion_allowed=True,
+        gripper_allowed=True,
+    )
+    controller = FakeVlaController()
+    with TestClient(create_app(robot)) as client:
+        assert client.post("/api/connect").status_code == 200
+        assert robot.gripper.synced is False
+        client.app.state.vla_controller = controller
+        with client.websocket_connect("/ws") as socket:
+            assert socket.receive_json()["type"] == "status"
+
+            # Dry-run never commands the physical gripper.
+            dry = client.post("/api/policy/start", json={"mode": "dry-run"})
+            assert dry.status_code == 200
+            assert robot.gripper.synced is False
+            assert [e for e in transport.events if e[0] == "gripper_move"] == []
+            assert client.post("/api/policy/stop").status_code == 200
+
+            # First live run auto-syncs the unsynced physical gripper to 80 mm
+            # before capturing initial_state and starting ServoJ.
+            live1 = client.post(
+                "/api/policy/start",
+                json={"mode": "live", "confirm_safety": True, "confirm_gripper": True},
+            )
+            assert live1.status_code == 200
+            assert robot.gripper.synced is True
+            assert robot.gripper.get_target_mm() == 80.0
+            assert live1.json()["gripper_synced"] is True
+            assert controller.last[6] == 80.0
+            gripper_moves = [e for e in transport.events if e[0] == "gripper_move"]
+            assert gripper_moves == [("gripper_move", 80.0)]
+            assert client.post("/api/policy/stop").status_code == 200
+
+            # Second live run does not re-sync because the gripper is already synced.
+            live2 = client.post(
+                "/api/policy/start",
+                json={"mode": "live", "confirm_safety": True, "confirm_gripper": True},
+            )
+            assert live2.status_code == 200
+            assert [e for e in transport.events if e[0] == "gripper_move"] == [
+                ("gripper_move", 80.0)
+            ]
+            assert client.post("/api/policy/stop").status_code == 200
+
+
+def test_live_vla_gripper_sync_can_be_disabled_via_env(monkeypatch):
+    monkeypatch.setenv("ELFIN_VLA_GRIPPER_SYNC_MM", "off")
+    transport = FakeTransport()
+    robot = Elfin5Robot(
+        transport=transport,
+        camera=FakeCamera(),
+        motion_allowed=True,
+        gripper_allowed=True,
+    )
+    with TestClient(create_app(robot)) as client:
+        assert client.post("/api/connect").status_code == 200
+        client.app.state.vla_controller = FakeVlaController()
+        with client.websocket_connect("/ws") as socket:
+            assert socket.receive_json()["type"] == "status"
+            live = client.post(
+                "/api/policy/start",
+                json={"mode": "live", "confirm_safety": True, "confirm_gripper": True},
+            )
+            assert live.status_code == 200
+            assert [e for e in transport.events if e[0] == "gripper_move"] == []
+            assert client.post("/api/policy/stop").status_code == 200
+
+
+def test_gripper_timeout_during_live_vla_holds_arm_until_retry():
+    class FlakyGripperTransport(FakeTransport):
+        def __init__(self):
+            super().__init__()
+            self.fail_next_send = True
+
+        def send_gripper_position_mm(self, value):
+            if self.fail_next_send:
+                self.fail_next_send = False
+                raise TimeoutError("Robotiq Modbus timed out")
+            super().send_gripper_position_mm(value)
+
+    transport = FlakyGripperTransport()
+    robot = Elfin5Robot(
+        transport=transport,
+        camera=FakeCamera(),
+        motion_allowed=True,
+        gripper_allowed=True,
+    )
+    robot.gripper_retry_cooldown_sec = 0.2
+    robot.connect()
+    robot.gripper.set_command_echo_mm(80.0)
+    robot.start_streaming("joint")
+    # Trigger a gripper close that times out on first send.
+    robot.send_action([0.0] * 6 + [20.0])
+    assert robot.gripper_retry_pending is True
+    assert robot.pending_gripper_target_mm == 20.0
+
+    # Once cooldown passes and retry succeeds, pending state clears.
+    time.sleep(0.22)
+    robot.send_action([0.0] * 6 + [20.0])
+    assert robot.gripper_retry_pending is False
+    assert robot.pending_gripper_target_mm is None
+    assert ("gripper", 20.0) in transport.events
+    robot.stop(latch=False)

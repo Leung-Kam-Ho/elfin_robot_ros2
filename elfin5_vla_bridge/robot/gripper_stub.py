@@ -29,17 +29,25 @@ class GripperStub:
         self._command_callback = command_callback
         self._target_mm = GRIPPER_CLOSED_MM
         self._feedback_normalized = 0.0
+        self._synced = False
         self._last_error: Optional[str] = None
 
     @property
     def hardware_enabled(self) -> bool:
         return self._command_callback is not None
 
+    @property
+    def synced(self) -> bool:
+        """Whether at least one target has been applied/echoed since connect()."""
+        with self._lock:
+            return self._synced
+
     def connect(self) -> None:
         """Initialize closed fake feedback; no position sensor is required."""
         with self._command_lock, self._lock:
             self._target_mm = GRIPPER_CLOSED_MM
             self._feedback_normalized = 0.0
+            self._synced = False
             self._last_error = None
 
     def get_state(self) -> float:
@@ -56,6 +64,7 @@ class GripperStub:
         with self._lock:
             return {
                 "hardware_enabled": self.hardware_enabled,
+                "synced": self._synced,
                 "target_mm": self._target_mm,
                 "fake_feedback_normalized": self._feedback_normalized,
                 "last_error": self._last_error,
@@ -66,7 +75,7 @@ class GripperStub:
         position_mm = self._validate_position(position_mm)
         with self._command_lock:
             with self._lock:
-                if position_mm == self._target_mm:
+                if self._synced and position_mm == self._target_mm:
                     return
                 self._last_error = None
             # Called only after PushServoJ by Elfin5Robot.stream_tick, so an
@@ -82,6 +91,7 @@ class GripperStub:
             with self._lock:
                 self._target_mm = position_mm
                 self._feedback_normalized = position_mm / GRIPPER_OPEN_MM
+                self._synced = True
                 self._last_error = None
 
     def set_command_echo_mm(self, position_mm: float) -> None:
@@ -90,6 +100,7 @@ class GripperStub:
         with self._command_lock, self._lock:
             self._target_mm = position_mm
             self._feedback_normalized = position_mm / GRIPPER_OPEN_MM
+            self._synced = True
             self._last_error = None
 
     def open(self) -> None:
@@ -102,6 +113,7 @@ class GripperStub:
         with self._command_lock, self._lock:
             self._target_mm = GRIPPER_CLOSED_MM
             self._feedback_normalized = 0.0
+            self._synced = False
             self._last_error = None
 
     @staticmethod

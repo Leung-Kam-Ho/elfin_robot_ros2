@@ -112,9 +112,21 @@ def _select_best_v4l2_mode(
                         # Pick the highest eligible FPS (e.g. 30 FPS) to minimize
                         # frame latency; VLA/recording still samples at 15 Hz.
                         chosen_fps = max(eligible)
+                        meets_target_res = (
+                            1 if (w >= target_width and h >= target_height) else 0
+                        )
                         ratio_match = 1 if abs((w / h) - target_ratio) < 0.05 else 0
                         is_mjpg = 1 if fourcc == "MJPG" else 0
-                        score = (w * h, ratio_match, is_mjpg, max(eligible))
+                        # Prefer native aspect-ratio modes (e.g. 4:3) at or above
+                        # target resolution before raw pixel count so UVC cameras
+                        # do not switch to cropped 16:9 modes and shift FOV.
+                        score = (
+                            meets_target_res,
+                            ratio_match,
+                            w * h,
+                            is_mjpg,
+                            max(eligible),
+                        )
                         candidates.append((score, (fourcc, int(w), int(h), float(chosen_fps))))
                 size_idx += 1
             fmt_idx += 1

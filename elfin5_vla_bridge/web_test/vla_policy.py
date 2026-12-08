@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import queue
@@ -17,6 +18,8 @@ import numpy as np
 from elfin5_vla_bridge.rates import CONTROL_HZ
 from elfin5_vla_bridge.robot.safety import GRIPPER_LIMITS_MM
 
+LOGGER = logging.getLogger("uvicorn.error")
+
 
 ACTION_NAMES = ("j1", "j2", "j3", "j4", "j5", "j6", "gripper_pos_mm")
 CAMERA_RENAME_MAP = {
@@ -26,6 +29,11 @@ CAMERA_RENAME_MAP = {
 DEFAULT_JOINT_SMOOTHING_ALPHA = 0.40
 DEFAULT_CHUNK_BLEND_TICKS = 5
 DEFAULT_GRIPPER_DEADBAND_MM = 1.0
+DEFAULT_GRIPPER_CLOSE_THRESHOLD_MM = 10.0
+DEFAULT_GRIPPER_CLOSE_DWELL_SEC = 0.85
+DEFAULT_CLOSE_SETTLE_DEG = 2.0
+DEFAULT_CLOSE_SETTLE_MAX_SEC = 0.40
+DEFAULT_CLOSE_COALESCE_LOOKAHEAD = 10
 
 
 def _env_smoothing_alpha() -> float:
@@ -55,6 +63,25 @@ def _env_gripper_deadband_mm() -> float:
     value = float(raw)
     if not math.isfinite(value) or not 0.0 <= value <= 140.0:
         raise ValueError("ELFIN_VLA_GRIPPER_DEADBAND_MM must be a finite number in 0..140")
+    return value
+
+
+def _env_warmup_enabled() -> bool:
+    return os.environ.get("ELFIN_VLA_WARMUP", "true").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _env_nonneg_float(name: str, default: float, *, max_value: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    value = float(raw)
+    if not math.isfinite(value) or not 0.0 <= value <= max_value:
+        raise ValueError(f"{name} must be a finite number in 0..{max_value:g}")
     return value
 
 
@@ -148,6 +175,23 @@ class SmolVLAPolicyRuntime:
         self.max_hold_sec = 3.0
         self.gripper_deadband_mm = _env_gripper_deadband_mm()
         self.gripper_min_interval_sec = 0.5
+        self.gripper_close_threshold_mm = DEFAULT_GRIPPER_CLOSE_THRESHOLD_MM
+        self.gripper_close_dwell_sec = _env_nonneg_float(
+            "ELFIN_VLA_GRIPPER_CLOSE_DWELL_SEC",
+            DEFAULT_GRIPPER_CLOSE_DWELL_SEC,
+            max_value=3.0,
+        )
+        self.close_settle_deg = _env_nonneg_float(
+            "ELFIN_VLA_CLOSE_SETTLE_DEG",
+            DEFAULT_CLOSE_SETTLE_DEG,
+            max_value=20.0,
+        )
+        self.close_settle_max_sec = _env_nonneg_float(
+            "ELFIN_VLA_CLOSE_SETTLE_MAX_SEC",
+            DEFAULT_CLOSE_SETTLE_MAX_SEC,
+            max_value=2.0,
+        )
+        self.close_coalesce_lookahead = DEFAULT_CLOSE_COALESCE_LOOKAHEAD
         self.policy_speed = 1.0
         self.joint_speed = 1.0
         self._max_joint_step_deg = 0.0
@@ -178,10 +222,17 @@ class SmolVLAPolicyRuntime:
         self._last_applied: list[float] | None = None
         self._last_gripper_target = 0.0
         self._last_gripper_command_at = 0.0
+        self._gripper_close_started_at = 0.0
+        self._gripper_close_hold_until = 0.0
+        self._close_hold_joints: list[float] | None = None
+        self._invalidate_chunks_after_dwell = False
+        self._close_defer_started_at: float | None = None
         self._preview_safety: Any = None
         self.last_error: str | None = None
         self.last_camera_status: dict[str, Any] = {}
         self._run_started_at: float | None = None
+        self._warmed_up = False
+        self._warmup_duration_sec: float | None = None
 
     def load(
         self,
@@ -269,6 +320,18 @@ class SmolVLAPolicyRuntime:
             robot_type="elfin5",
         )
 
+        warmed_up = False
+        warmup_duration_sec: float | None = None
+        if _env_warmup_enabled():
+            warmup_duration_sec = self._warmup_engine(
+                engine=engine,
+                policy=policy,
+                features=metadata.features,
+                device=device,
+                torch_module=torch,
+            )
+            warmed_up = True
+
         self.close_worker()
         self.metadata = metadata
         self.features = metadata.features
@@ -282,11 +345,50 @@ class SmolVLAPolicyRuntime:
         self.device = device
         self.chunk_actions = chunk_actions
         self.refill_actions = refill_actions
+        self._warmed_up = warmed_up
+        self._warmup_duration_sec = warmup_duration_sec
         self.loaded = True
         self.last_error = None
         self._stop_event = threading.Event()
         self._worker = threading.Thread(target=self._worker_loop, name="web-smolvla-inference", daemon=True)
         self._worker.start()
+
+    @staticmethod
+    def _warmup_engine(
+        *,
+        engine: Any,
+        policy: Any,
+        features: dict[str, Any],
+        device: str,
+        torch_module: Any,
+    ) -> float:
+        """Run one dummy inference pass so CUDA/model kernels are hot before live rollout."""
+        from lerobot.utils.constants import OBS_STR
+        from lerobot.utils.feature_utils import build_dataset_frame
+
+        dummy_observation: dict[str, Any] = {
+            "j1": 0.0,
+            "j2": 0.0,
+            "j3": 0.0,
+            "j4": 0.0,
+            "j5": 0.0,
+            "j6": 0.0,
+            "gripper_pos_mm": 80.0,
+            "top": np.zeros((480, 640, 3), dtype=np.uint8),
+            "wrist": np.zeros((480, 640, 3), dtype=np.uint8),
+        }
+        frame = build_dataset_frame(features, dummy_observation, prefix=OBS_STR)
+        started = time.monotonic()
+        engine.reset()
+        engine.get_action(frame)
+        if hasattr(policy, "drop_queued_actions"):
+            policy.drop_queued_actions()
+        engine.reset()
+        if device == "cuda" and getattr(torch_module, "cuda", None) is not None:
+            torch_module.cuda.synchronize()
+        elapsed = time.monotonic() - started
+        LOGGER.info("SmolVLA warmup pass completed on %s in %.2fs", device, elapsed)
+        return elapsed
 
     def start_run(
         self,
@@ -330,6 +432,11 @@ class SmolVLAPolicyRuntime:
         self._last_applied = [float(x) for x in initial_state]
         self._last_gripper_target = float(initial_state[6])
         self._last_gripper_command_at = time.monotonic() - self.gripper_min_interval_sec
+        self._gripper_close_started_at = 0.0
+        self._gripper_close_hold_until = 0.0
+        self._close_hold_joints = None
+        self._invalidate_chunks_after_dwell = False
+        self._close_defer_started_at = None
 
         from elfin5_vla_bridge.robot.safety import SafetyController
 
@@ -351,6 +458,11 @@ class SmolVLAPolicyRuntime:
         self._next_chunk = None
         self._handoff_remaining = 0
         self._handoff_from = None
+        self._gripper_close_started_at = 0.0
+        self._gripper_close_hold_until = 0.0
+        self._close_hold_joints = None
+        self._invalidate_chunks_after_dwell = False
+        self._close_defer_started_at = None
         self._drain(self._request_queue)
         self._drain(self._result_queue)
 
@@ -367,6 +479,8 @@ class SmolVLAPolicyRuntime:
         self.stop_run()
         self.close_worker()
         self.loaded = False
+        self._warmed_up = False
+        self._warmup_duration_sec = None
 
     def next_action(self, observation: dict[str, Any], camera_status: dict[str, Any]) -> list[float] | None:
         if not self.active or self.features is None:
@@ -386,6 +500,24 @@ class SmolVLAPolicyRuntime:
         frame = build_dataset_frame(self.features, observation, prefix=OBS_STR)
         frame = {key: value.copy() if isinstance(value, np.ndarray) else value for key, value in frame.items()}
         now = time.monotonic()
+        if self._close_hold_joints is not None and now < self._gripper_close_hold_until:
+            # Hold the grasp pose while the physical Robotiq finishes closing;
+            # do not advance chunk consumption into the lift trajectory yet.
+            held = [*self._close_hold_joints, self._last_gripper_target]
+            self._last_prediction = held
+            self._last_prediction_at = now
+            return list(held)
+        if self._invalidate_chunks_after_dwell:
+            self._invalidate_chunks_after_dwell = False
+            self._close_hold_joints = None
+            self._gripper_close_hold_until = 0.0
+            self._current_chunk = None
+            self._next_chunk = None
+            if self._pending:
+                self._generation += 1
+                self._pending = False
+            self._drain(self._request_queue)
+            self._drain(self._result_queue)
         try:
             while True:
                 generation, requested_at, requested_tick, _completed_at, actions, error = (
@@ -493,9 +625,103 @@ class SmolVLAPolicyRuntime:
 
         if self._current_chunk is None or selected_action is None:
             return None
+        selected_action = self._coalesce_gripper_close(selected_action, self._current_chunk)
         self._last_prediction = selected_action
         self._last_prediction_at = time.monotonic()
         return list(selected_action)
+
+    def _coalesce_gripper_close(
+        self, action: list[float], chunk: _ActionChunk
+    ) -> list[float]:
+        """Collapse multi-step incremental closing bursts into one crisp target.
+
+        Demonstrations often tap the gripper closed across 3-6 ticks (e.g.
+        91 -> 71 -> 57 -> 47 -> 39 mm). Without coalescing, the 0.5 s gripper
+        rate limiter sends only the first partial step (71 mm) and blocks the
+        rest until the arm has already begun lifting.
+        """
+        if self.close_coalesce_lookahead <= 0 or not chunk.actions:
+            return action
+        current_g = float(action[6])
+        if not math.isfinite(current_g):
+            return action
+        if current_g > self._last_gripper_target - self.gripper_deadband_mm:
+            return action
+        coalesced = current_g
+        for future in list(chunk.actions)[: self.close_coalesce_lookahead]:
+            fg = float(future[6])
+            if not math.isfinite(fg):
+                break
+            if fg <= coalesced + 1.0:
+                coalesced = min(coalesced, fg)
+            else:
+                break
+        if coalesced < current_g:
+            updated = list(action)
+            updated[6] = coalesced
+            return updated
+        return action
+
+    def coordinate_gripper_close(
+        self,
+        *,
+        raw_target: list[float],
+        limited_target: list[float],
+        anchor: list[float] | None = None,
+    ) -> list[float]:
+        """Coordinate arm arrival and post-close dwell around major gripper closes.
+
+        1. While in an active post-close dwell, hold arm joints steady so the
+           physical Robotiq finishes clamping before lifting.
+        2. When a major close is requested while EMA/step-clamping still lags
+           behind the policy's target pose, defer closing briefly until the arm
+           catches up (bounded by ``close_settle_max_sec``).
+        3. Once a major close is dispatched, start ``gripper_close_dwell_sec``
+           and invalidate pre-grasp chunks afterward so lifting uses a fresh
+           post-close observation.
+        """
+        now = time.monotonic()
+        if self._close_hold_joints is not None and now < self._gripper_close_hold_until:
+            return [*self._close_hold_joints, self._last_gripper_target]
+
+        requested = float(limited_target[6])
+        if math.isfinite(requested):
+            requested = max(GRIPPER_LIMITS_MM[0], min(GRIPPER_LIMITS_MM[1], requested))
+        is_major_close = (
+            math.isfinite(requested)
+            and requested <= self._last_gripper_target - self.gripper_close_threshold_mm
+        )
+        if is_major_close and self.close_settle_deg > 0.0 and self.close_settle_max_sec > 0.0:
+            joint_lag = max(
+                abs(float(raw_target[i]) - float(limited_target[i])) for i in range(6)
+            )
+            if joint_lag > self.close_settle_deg:
+                if self._close_defer_started_at is None:
+                    self._close_defer_started_at = now
+                if now - self._close_defer_started_at < self.close_settle_max_sec:
+                    deferred = list(limited_target)
+                    deferred[6] = self._last_gripper_target
+                    return deferred
+
+        self._close_defer_started_at = None
+        prev_gripper = self._last_gripper_target
+        applied = self.rate_limit_gripper(limited_target)
+        if (
+            self.gripper_close_dwell_sec > 0.0
+            and self._last_gripper_target <= prev_gripper - self.gripper_close_threshold_mm
+        ):
+            hold_source = anchor[:6] if anchor is not None and len(anchor) >= 6 else applied[:6]
+            self._gripper_close_started_at = now
+            self._gripper_close_hold_until = now + self.gripper_close_dwell_sec
+            self._close_hold_joints = [float(x) for x in hold_source]
+            self._invalidate_chunks_after_dwell = True
+            LOGGER.info(
+                "Gripper close %.1f -> %.1f mm; holding arm steady for %.2fs",
+                prev_gripper,
+                self._last_gripper_target,
+                self.gripper_close_dwell_sec,
+            )
+        return applied
 
     def rate_limit_gripper(self, action: list[float]) -> list[float]:
         target = list(action)
@@ -597,6 +823,8 @@ class SmolVLAPolicyRuntime:
     def status(self) -> dict[str, Any]:
         return {
             "loaded": self.loaded,
+            "warmed_up": self._warmed_up,
+            "warmup_duration_sec": self._warmup_duration_sec,
             "active": self.active,
             "mode": self.mode,
             "job_name": self.job_name,
@@ -641,6 +869,29 @@ class SmolVLAPolicyRuntime:
                 return False
         return True
 
+    @staticmethod
+    def _smooth_chunk_joints(actions: list[list[float]]) -> list[list[float]]:
+        """Zero-phase 5-tap smoothing of predicted j1..j6 within one chunk.
+
+        Removes high-frequency flow-matching jitter (+/-1-2 deg tick-to-tick)
+        without adding causal phase lag. Gripper targets (index 6) are untouched.
+        """
+        n = len(actions)
+        if n < 3:
+            return [list(step) for step in actions]
+        weights = (0.1, 0.2, 0.4, 0.2, 0.1)
+        smoothed: list[list[float]] = []
+        for idx in range(n):
+            row = list(actions[idx])
+            for joint in range(6):
+                acc = 0.0
+                for offset, weight in zip((-2, -1, 0, 1, 2), weights):
+                    clamped_idx = min(n - 1, max(0, idx + offset))
+                    acc += weight * float(actions[clamped_idx][joint])
+                row[joint] = acc
+            smoothed.append(row)
+        return smoothed
+
     def _worker_loop(self) -> None:
         from lerobot.policies import make_robot_action
 
@@ -673,6 +924,7 @@ class SmolVLAPolicyRuntime:
                             raise ValueError("Policy returned a non-finite action")
                         actions.append(values)
                     self.policy.drop_queued_actions()
+                actions = self._smooth_chunk_joints(actions)
                 result = (generation, requested_at, requested_tick, time.monotonic(), actions, None)
             except BaseException as exc:
                 result = (generation, requested_at, requested_tick, time.monotonic(), [], exc)

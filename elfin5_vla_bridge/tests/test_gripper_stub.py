@@ -35,3 +35,24 @@ def test_hardware_callback_sends_each_changed_target_in_order():
     assert commands == [40.0, 140.0]
     assert gripper.get_state() == 1.0
     gripper.disconnect()
+
+
+def test_unsynced_gripper_dispatches_zero_mm_and_tracks_synced_state():
+    commands = []
+    gripper = GripperStub(command_callback=commands.append)
+    gripper.connect()
+    assert gripper.synced is False
+    assert gripper.status()["synced"] is False
+
+    # Even though connect() initializes _target_mm=0.0, the first 0 mm command
+    # must still reach hardware because the physical jaws may be open.
+    gripper.send_position_mm(0.0)
+    assert commands == [0.0]
+    assert gripper.synced is True
+
+    # Subsequent identical commands are deduplicated once synced.
+    gripper.send_position_mm(0.0)
+    assert commands == [0.0]
+
+    gripper.disconnect()
+    assert gripper.synced is False

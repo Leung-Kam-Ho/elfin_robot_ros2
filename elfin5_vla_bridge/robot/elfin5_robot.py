@@ -150,9 +150,25 @@ class Elfin5Robot:
         self._last_cartesian_action: list[float] | None = None
         self._target_cartesian_action: list[float] | None = None
         self.gripper_retry_cooldown_sec: float = 1.0
+        self.gripper_retry_hold_max_sec: float = 2.5
         self._gripper_retry_after: float = 0.0
+        self._gripper_retry_started_at: float = 0.0
+        self._gripper_retry_target_mm: float | None = None
         self._last_gripper_tx_at: float = 0.0
         self._motion_lock = threading.RLock()
+
+    @property
+    def gripper_retry_pending(self) -> bool:
+        """True while a timed-out streaming gripper command is awaiting retry."""
+        if self._gripper_retry_target_mm is None:
+            return False
+        if self._gripper_retry_started_at <= 0.0:
+            return False
+        return (time.monotonic() - self._gripper_retry_started_at) < self.gripper_retry_hold_max_sec
+
+    @property
+    def pending_gripper_target_mm(self) -> float | None:
+        return self._gripper_retry_target_mm
 
     def connect(self, calibrate: bool = False) -> dict[str, Any]:
         """Connect and read state only; this never starts motion or enables servos."""
@@ -431,13 +447,18 @@ class Elfin5Robot:
         now = time.monotonic()
         if now < self._gripper_retry_after:
             return
-        if position_mm == self.gripper.get_target_mm():
+        if self.gripper.synced and position_mm == self.gripper.get_target_mm():
+            self._gripper_retry_target_mm = None
+            self._gripper_retry_started_at = 0.0
             return
         self._last_gripper_tx_at = now
         try:
             self.gripper.send_position_mm(position_mm)
         except Exception as exc:
             if self._is_timeout_error(exc):
+                if self._gripper_retry_started_at <= 0.0:
+                    self._gripper_retry_started_at = now
+                self._gripper_retry_target_mm = float(position_mm)
                 self._gripper_retry_after = now + self.gripper_retry_cooldown_sec
                 LOGGER.warning(
                     "Gripper command %.1f mm timed out during streaming; "
@@ -450,6 +471,8 @@ class Elfin5Robot:
             self.stop(latch=True)
             raise
         self._gripper_retry_after = 0.0
+        self._gripper_retry_started_at = 0.0
+        self._gripper_retry_target_mm = None
 
     def send_action(self, action: Sequence[float]) -> list[float]:
         """Accept and immediately apply one absolute target `[j1..j6, gripper]`.
@@ -472,6 +495,8 @@ class Elfin5Robot:
                     self.streaming = False
                     self.stream_mode = None
                     self._gripper_retry_after = 0.0
+                    self._gripper_retry_started_at = 0.0
+                    self._gripper_retry_target_mm = None
                     self._last_gripper_tx_at = 0.0
 
     def reset_stop(self) -> None:

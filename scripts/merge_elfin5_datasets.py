@@ -26,9 +26,11 @@ import pyarrow.parquet as pq
 
 
 def _web_repo_id(root: Path) -> str:
-    if not re.fullmatch(r"\d{8}_\d{6}_\d+", root.name):
-        raise ValueError(f"Cannot derive web-recorder repo_id from folder name {root.name!r}")
-    return f"local/elfin5-web-{root.name}"
+    if re.fullmatch(r"\d{8}_\d{6}_\d+", root.name):
+        return f"local/elfin5-web-{root.name}"
+    if (root / "meta" / "info.json").is_file():
+        return f"local/{root.name}"
+    raise ValueError(f"Cannot derive repo_id from folder name {root.name!r}")
 
 
 def _numeric_episode_stats(meta: Any, rows: list[dict]) -> dict[str, dict[str, list]]:
