@@ -16,7 +16,29 @@ This setup provides a physically calibrated **MuJoCo** digital twin of your Elfi
 
 ---
 
-## 1. Preview the Scene
+## 1. Live Interactive Web Viewer & Scene Preview
+
+### Live Browser Viewer (Works Directly Over LAN / Tailscale)
+Stream the live physics loop (`orbit` 3D drag-to-rotate view + `top` + `wrist` VLA cameras) over plain HTTP:
+
+```sh
+MUJOCO_GL=egl uv run --project lerobot_robot_elfin5 \
+  --with mujoco --with scipy \
+  python mujoco_sim/web_viewer.py --host 0.0.0.0 --port 8090
+```
+
+Open `http://<host-ip>:8090/` in any browser on your network.
+
+### Full MuJoCo Studio WebViewer (Filament PBR + Dear ImGui)
+For full native MuJoCo Studio controls (requires `localhost` or an SSH tunnel `ssh -L 8091:localhost:8091 <user>@<host>`):
+
+```sh
+uv run --project lerobot_robot_elfin5 \
+  --with mujoco --with scipy \
+  python mujoco_sim/studio_viewer.py --port 8091
+```
+
+### Static `2×2` Visual + Collision Contact Sheet
 
 Generate a `2×2` visual + collision-overlay contact sheet (`top` and `wrist` cameras):
 

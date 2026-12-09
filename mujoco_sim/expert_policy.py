@@ -106,9 +106,9 @@ def run_synthetic_episode(
     model, data = compile_scene(cfg)
     ik = Elfin5IKSolver(model, site_name="grasp_site")
 
-    # Randomize starting arm pose around the real dataset start pose
-    start_x = float(rng.uniform(-0.12, -0.04))
-    start_y = float(rng.uniform(-0.23, -0.17))
+    # Randomize starting arm pose symmetrically over the mat so start pose never leaks paper side
+    start_x = float(rng.uniform(-0.15, -0.02))
+    start_y = float(rng.uniform(-0.24, -0.17))
     start_z = float(rng.uniform(0.085, 0.115))
     start_yaw = float(rng.uniform(-0.18, 0.18))
     open_mm = float(rng.uniform(90.0, 106.0))

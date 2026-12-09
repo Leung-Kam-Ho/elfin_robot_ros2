@@ -4,7 +4,7 @@
   <img src="docs/images/elfin.png" alt="Elfin Robot" />
 </p>
 
-ROS 2 Foxy (Docker), HansRobot TCP control, Gazebo simulation, and LeRobot / SmolVLA data collection, training, and rollout workspace for the **Elfin5** 6-DoF robotic arm with a **Robotiq 2F-140** gripper and dual UVC RGB cameras (`top` + `wrist`).
+ROS 2 Foxy (Docker), HansRobot TCP control, Gazebo pre-flight simulation, MuJoCo physics simulation & synthetic data generation, and LeRobot / SmolVLA data collection, training, and rollout workspace for the **Elfin5** 6-DoF robotic arm with a **Robotiq 2F-140** gripper and dual UVC RGB cameras (`top` + `wrist`).
 
 > [!IMPORTANT]
 > **Single-controller rule & safety**: Never run the Docker MoveIt/TCP adapter, the VLA Web UI (`elfin5_vla_bridge`), `scripts/teleop_keyboard.py`, and `lerobot-record` concurrently against the same robot controller. Always keep the physical E-stop within reach when enabling hardware motion or gripper commands; software stop is **not** a safety-rated protective function.
@@ -24,12 +24,13 @@ ROS 2 Foxy (Docker), HansRobot TCP control, Gazebo simulation, and LeRobot / Smo
   - [3.3 Enabling Motion, Arm Speed & Robotiq Gripper](#33-enabling-motion-arm-speed--robotiq-gripper)
   - [3.4 Terminal UI (`elfin5_robot_tui`)](#34-terminal-ui-elfin5_robot_tui)
   - [3.5 Direct ROS 2 CLI Control (Actions, Topics & Services)](#35-direct-ros-2-cli-control-actions-topics--services)
-- [4. Gazebo Simulation (Off-Site Testing Without the Robot)](#4-gazebo-simulation-off-site-testing-without-the-robot)
+- [4. Gazebo & MuJoCo Simulation (Off-Site Testing & Synthetic Data)](#4-gazebo--mujoco-simulation-off-site-testing--synthetic-data)
   - [4.1 Start & Verify Gazebo Sim](#41-start--verify-gazebo-sim)
   - [4.2 Mode 1 — Replay Recorded Episodes in Gazebo](#42-mode-1--replay-recorded-episodes-in-gazebo)
   - [4.3 Mode 2 — Hybrid Eval & Web UI (Real Recorded Video + Gazebo Arm)](#43-mode-2--hybrid-eval--web-ui-real-recorded-video--gazebo-arm)
   - [4.4 Mode 3 — Closed-Loop Gazebo Cameras + Web UI](#44-mode-3--closed-loop-gazebo-cameras--web-ui)
   - [4.5 Direct ROS 2 Topic Control (Gazebo Sim)](#45-direct-ros-2-topic-control-gazebo-sim)
+  - [4.6 MuJoCo Simulation (Synthetic Data Generation & Live Web Viewer)](#46-mujoco-simulation-synthetic-data-generation--live-web-viewer)
 - [5. Robot Control: VLA Web UI & Keyboard Teleop (15 Hz Direct TCP)](#5-robot-control-vla-web-ui--keyboard-teleop-15-hz-direct-tcp)
   - [5.1 Web UI Modes (`ServoJ`, `ServoP`, Gripper-Only)](#51-web-ui-modes-servoj-servop-gripper-only)
   - [5.2 Action, Unit & Safety Contract](#52-action-unit--safety-contract)
@@ -64,6 +65,8 @@ This repository separates **ROS 2 Foxy (Docker)** from **Host Python / LeRobot /
 | `elfin5` (`compose.yaml`) | Docker (ROS 2 Foxy) | noVNC `http://localhost:6080/` | MoveIt, RViz, `elfin_tcp_driver`, and TUI for hardware |
 | `elfin_web_api` | Docker (`elfin5`) | `http://localhost:5001/` | Read-only Flask `/api/joint-state` & `/healthz` bridge |
 | `elfin5-sim` (`compose.sim.yaml`) | Docker (ROS 2 Foxy) | noVNC `:6080`, TCP `:10004`, HTTP `:6082` | Off-site Gazebo Classic Elfin5 + gripper + dual cameras + HansRobot TCP shim |
+| `mujoco_sim/web_viewer.py` | Host (`uv` + MuJoCo) | `http://0.0.0.0:8090/` | Live network-accessible MuJoCo 3D orbit + `top`/`wrist` viewer for synthetic pick-and-place |
+| `mujoco_sim/studio_viewer.py` | Host (`uv` + MuJoCo) | `http://localhost:8091/` | Full MuJoCo Studio WebViewer (Filament PBR + Dear ImGui; use SSH tunnel remotely) |
 | `elfin5_vla_bridge` Web UI | Host (`uv`) | `http://127.0.0.1:8080/` | 15 Hz ServoJ/ServoP control, camera previews, passive LeRobot recording, and SmolVLA rollout |
 | `scripts/dataset_camera_server.py` | Host (`uv`) | `http://127.0.0.1:6083/` | Streams recorded LeRobot episode frames as MJPEG for hybrid Gazebo testing |
 | `elfin_dev_tools` (`elfin` CLI) | Host (`uv`) | Talks to `:5001` | Read joint state and health status without ROS installed on host |
@@ -283,7 +286,14 @@ ros2 action send_goal --feedback \
 
 ---
 
-## 4. Gazebo Simulation (Off-Site Testing Without the Robot)
+## 4. Gazebo & MuJoCo Simulation (Off-Site Testing & Synthetic Data)
+
+This repo includes **two complementary simulators** depending on your goal:
+
+| Simulator | Best Used For | Physics / Grasping | Speed & Rendering |
+| --- | --- | --- | --- |
+| **Gazebo Classic** (`compose.sim.yaml`) | Pre-hardware **integration & safety testing** (`ElfinTcpTransport`, `SafetyController`, Web UI, replay, hybrid SmolVLA eval) | Visual-only table/duck/fingers (kinematic proxy; no physical grasping) | ~1× real-time inside ROS 2 Docker |
+| **MuJoCo** (`mujoco_sim/`) | **Synthetic training data generation** (LeRobot v3.0), domain randomization, and sim+real co-training | Full dynamic `<freejoint/>` yellow duck + high-friction Robotiq 2F-140 grasping (`condim=4`) | ~40× real-time physics, GPU EGL `640×480` rendering (~6 s/ep with AV1 encoding) |
 
 Use the isolated Gazebo simulation when you do not have access to the physical Elfin5. It reuses the existing `elfin5-ros2:foxy` image (no rebuild required), does not mount `/dev/video*`, and exposes Gazebo over the **exact same HansRobot TCP + MJPEG interfaces** as hardware so your unmodified `Elfin5Robot`, `SafetyController`, `SmolVLAPolicyRuntime`, Web UI, and replay scripts run untouched.
 
@@ -449,6 +459,89 @@ ros2 topic pub --once /elfin_gripper_position_controller/commands \
 ros2 topic pub --once /elfin_gripper_position_controller/commands \
   std_msgs/msg/Float64MultiArray \
   "{data: [0.0, 0.0]}"
+```
+
+### 4.6 MuJoCo Simulation (Synthetic Data Generation & Live Web Viewer)
+
+`mujoco_sim/` provides a physically calibrated **MuJoCo** digital twin of your Elfin5 + Robotiq 2F-140 tabletop workspace (`< 0.1 mm` FK error vs. the real Elfin5 URDF) for generating native **LeRobot v3.0** training datasets without physical robot access. See [docs/mujoco_synthetic_data.md](docs/mujoco_synthetic_data.md) for full details.
+
+<p align="center">
+  <img src="docs/images/mujoco_sim_preview.png" alt="Elfin5 MuJoCo Scene Preview (Visual and Collision Layers)" width="90%" />
+</p>
+
+#### How It Works (Scripted Teacher → VLA Student)
+
+No neural network runs during synthetic data generation:
+1. **Calibrated scene (`mujoco_sim/scene_builder.py`)**: Exact Elfin5 URDF kinematics, link inertias, and real STL meshes (`elfin_description/meshes/elfin5/`), an articulated high-friction Robotiq 2F-140 parallel gripper (`0–140 mm`), textured blue iFixit grid mat with raised black tray, white Rhodia notepad, dynamic `<freejoint/>` yellow rubber duck (~48 g), and calibrated `top` + `wrist` `640×480` RGB cameras.
+2. **Privileged IK teacher (`mujoco_sim/ik_solver.py`, `mujoco_sim/expert_policy.py`)**: Reads the ground-truth duck and paper coordinates directly from MuJoCo, solves 6-DoF damped least-squares Jacobian IK waypoints (`approach → descend → grasp → lift → transport → lower → release → retract`), and executes them at **15 Hz** (`1/450 s` timestep = 30 substeps/frame).
+3. **Automatic physical verification**: Every episode is checked after release + 0.5 s settle (duck lifted `>= 5.5 cm`, landed inside the white paper footprint, resting stably at `< 0.03 m/s`). Failed attempts are automatically discarded and retried.
+4. **Domain randomization**: Randomizes duck `(x, y, yaw, scale, mass)`, arm starting pose, paper pose/yaw, pacing, camera pose/FOV jitter, lighting, and surface color tints.
+
+#### Live Interactive Web Viewer (LAN / Tailscale / Localhost)
+
+Watch live continuous pick-and-place episodes in any browser on your network (includes click-drag 3D orbit, `top` & `wrist` camera streams, pause/resume, next random episode, domain randomization toggle, and collision overlay):
+
+```sh
+MUJOCO_GL=egl uv run --project lerobot_robot_elfin5 \
+  --with mujoco --with scipy \
+  python mujoco_sim/web_viewer.py --host 0.0.0.0 --port 8090
+```
+
+Open **`http://localhost:8090/`** locally or **`http://<host-ip>:8090/`** from another device on your LAN/Tailscale network.
+
+For full native **MuJoCo Studio WebViewer** (Filament PBR + Dear ImGui; browsers require `localhost` or an SSH tunnel `ssh -L 8091:localhost:8091 <user>@<host>`):
+
+```sh
+uv run --project lerobot_robot_elfin5 \
+  --with mujoco --with scipy \
+  python mujoco_sim/studio_viewer.py --port 8091
+```
+
+To save a static `2×2` visual + collision contact sheet without starting a server:
+
+```sh
+MUJOCO_GL=egl uv run --project lerobot_robot_elfin5 \
+  --with mujoco --with scipy \
+  python mujoco_sim/preview.py --out outputs/mujoco_preview.png
+```
+
+#### Generate Synthetic LeRobot v3.0 Episodes
+
+Generates the exact 15 Hz, 7-DoF (`[j1..j6 deg, gripper_pos_mm]`), dual `640×480` AV1 video schema used by `data/elfin5-yellow-merged` (~6 s/episode including SVT-AV1 encoding):
+
+```sh
+MUJOCO_GL=egl uv run --project lerobot_robot_elfin5 \
+  --with mujoco --with scipy \
+  python scripts/generate_mujoco_dataset.py \
+  --episodes 100 \
+  --root ./data/elfin5-mujoco-synth \
+  --repo-id local/elfin5-mujoco-synth \
+  --seed 42
+```
+
+- Pass `--no-domain-rand` to keep canonical lighting/colors/cameras (still randomizes object & arm poses).
+- Pass `--gripper-obs-mode measured` to log physical MuJoCo finger gap instead of the default `commanded` mode (which matches the real Elfin5 TCP bridge).
+- Validate with the standard schema checker:
+  ```sh
+  uv run --project lerobot_robot_elfin5 python scripts/inspect_elfin5_dataset.py \
+    ./data/elfin5-mujoco-synth --repo-id local/elfin5-mujoco-synth
+  ```
+
+#### Sim + Real Co-Training with SmolVLA
+
+Merge your real recordings (`data/elfin5-yellow-merged`) with MuJoCo synthetic episodes so real footage anchors visual appearance while sim demos expand spatial generalization:
+
+```sh
+# 1. Merge real + MuJoCo synthetic datasets
+uv run --project lerobot_robot_elfin5 python scripts/merge_elfin5_datasets.py \
+  ./data/elfin5-yellow-merged ./data/elfin5-mujoco-synth \
+  --output-root ./data/elfin5-yellow-cotrain \
+  --repo-id local/elfin5-yellow-cotrain
+
+# 2. Train SmolVLA on the merged dataset
+DATASET_ROOT=./data/elfin5-yellow-cotrain \
+DATASET_REPO_ID=local/elfin5-yellow-cotrain \
+./scripts/train_smolvla.sh full
 ```
 
 ---
@@ -815,6 +908,7 @@ PYTHONPATH="$PWD" uv run --project lerobot_robot_elfin5 \
 | `ELFIN_WEB_HOST` / `ELFIN_WEB_PORT` | `0.0.0.0` / `8080` | `elfin5_vla_bridge` | Web UI bind address (`0.0.0.0` for LAN/Tailscale access; set `ELFIN_WEB_HOST=127.0.0.1` for loopback only) |
 | `SIM_GAZEBO_GUI` | `true` | `compose.sim.yaml` | Enable Gazebo GUI in noVNC (`false` for headless) |
 | `SIM_TCP_PORT` / `SIM_HTTP_PORT` | `10004` / `6082` | `compose.sim.yaml` | Gazebo Sim TCP & MJPEG/reset HTTP ports |
+| `MUJOCO_GL` | `egl` | `mujoco_sim/` | Headless MuJoCo OpenGL backend (`egl` for GPU, `osmesa` for CPU fallback) |
 
 ---
 
@@ -874,6 +968,7 @@ Optional enhancements planned for later iterations:
 
 - **Complete VLA Bridge Playbook**: [docs/vla_bridge_playbook.md](docs/vla_bridge_playbook.md)
 - **Gazebo VLA Simulation Guide**: [docs/gazebo_vla_sim.md](docs/gazebo_vla_sim.md)
+- **MuJoCo Synthetic Data & Live Viewer Guide**: [docs/mujoco_synthetic_data.md](docs/mujoco_synthetic_data.md)
 - **ServoJ Bridge Internals & SOP**: [elfin5_vla_bridge/README.md](elfin5_vla_bridge/README.md)
 - **Host CLI Reference**: [elfin_dev_tools/README.md](elfin_dev_tools/README.md)
 - **Joint-State API Reference**: [elfin_web_api/README.md](elfin_web_api/README.md)

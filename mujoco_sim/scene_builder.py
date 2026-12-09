@@ -1125,23 +1125,46 @@ def sample_randomized_config(
     """Sample a randomized SceneConfig for diverse synthetic pick-and-place episodes."""
     cfg = SceneConfig()
 
-    # Paper stays on the left half of the blue mat (with slight pose jitter if domain_rand)
+    # Randomize white paper across the entire blue mat (both left and right sides,
+    # matching real dataset sessions where the paper & duck swap sides).
+    mx, my = cfg.mat_center
+    ml, mw, _ = cfg.mat_size
+    pl, pw, _ = cfg.paper_size
+
     if domain_rand:
-        paper_x = float(rng.uniform(-0.048, -0.022))
-        paper_y = float(rng.uniform(-0.220, -0.182))
-        paper_yaw = float(rng.uniform(-0.12, 0.14))
+        # Randomly choose left half or right half of the blue mat (50/50) so the
+        # policy must visually locate the white paper rather than memorizing one side.
+        if rng.random() < 0.5:
+            paper_x = float(rng.uniform(-0.058, 0.002))   # left half (near robot base)
+        else:
+            paper_x = float(rng.uniform(-0.172, -0.112))  # right half (far from base)
+        paper_y = float(rng.uniform(-0.240, -0.184))
+        paper_yaw = float(rng.uniform(-0.24, 0.24))
     else:
         paper_x, paper_y, paper_yaw = -0.032, -0.200, 0.03
+
     cfg.paper_center = (paper_x, paper_y)
     cfg.paper_yaw_rad = paper_yaw
 
-    # Sample yellow duck on the free right/lower-right region of the blue mat,
-    # keeping clear of the paper edge and within comfortable Elfin5 IK reach.
-    for _ in range(50):
-        duck_x = float(rng.uniform(-0.205, -0.118))
-        duck_y = float(rng.uniform(-0.270, -0.145))
-        # Ensure duck sits cleanly off the white paper (> 1.5 cm clearance from paper edge)
-        if duck_x < paper_x - (cfg.paper_size[0] * 0.5 + 0.032):
+    # Sample yellow duck on any open area of the blue mat strictly outside the
+    # rotated paper footprint (+3.8 cm clearance for duck radius & gripper pads).
+    c_inv, s_inv = math.cos(-paper_yaw), math.sin(-paper_yaw)
+    clear_x = pl * 0.5 + 0.038
+    clear_y = pw * 0.5 + 0.038
+    duck_x_min, duck_x_max = mx - ml * 0.5 + 0.030, mx + ml * 0.5 - 0.030
+    duck_y_min, duck_y_max = my - mw * 0.5 + 0.032, my + mw * 0.5 - 0.032
+
+    duck_x, duck_y = -0.150, -0.198
+    for _ in range(120):
+        cand_x = float(rng.uniform(duck_x_min, duck_x_max))
+        cand_y = float(rng.uniform(duck_y_min, duck_y_max))
+        # Transform candidate into paper's local rotated frame
+        dx = cand_x - paper_x
+        dy = cand_y - paper_y
+        lx = c_inv * dx - s_inv * dy
+        ly = s_inv * dx + c_inv * dy
+        if abs(lx) > clear_x or abs(ly) > clear_y:
+            duck_x, duck_y = cand_x, cand_y
             break
     cfg.duck_pos = (duck_x, duck_y, cfg.table_top_z + cfg.mat_size[2] + 0.001)
     cfg.duck_yaw_rad = float(rng.uniform(-math.pi, math.pi))
